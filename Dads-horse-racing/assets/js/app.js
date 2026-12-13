@@ -1,0 +1,2166 @@
+(function () {
+  "use strict";
+  const data = window.MEETING_DATA;
+  const engine = window.RankingEngine;
+  const root = document.getElementById("app");
+  const dialog = document.getElementById("horse-dialog");
+  const meetingDate = data.source.meetingDate;
+  const meetingId = data.source.meetingId;
+  const home = `/meetings/${meetingDate}`;
+  const venueLabel = (value) => ({ HV: "跑馬地", HAPPY_VALLEY: "跑馬地", ST: "沙田", SHA_TIN: "沙田" })[value] || value;
+  const surfaceLabel = (value) => ({ TURF: "草地", AWT: "全天候", turf: "草地", awt: "全天候", dirt: "泥地" })[value] || value;
+  const venue = venueLabel(data.source.venue);
+  const entryCount = data.races.reduce((n, race) => n + race.entries.length, 0);
+  const weightsKey = `guyan-weights-v1:${meetingDate}`;
+  const serviceEligible = meetingDate === "2026-10-07" && meetingId === "2026-10-07-HV";
+  const importEligible = Boolean(window.MeetingSelector?.importEnabled?.(meetingDate) ?? serviceEligible);
+  const pdfOnlyMessage = "此賽日目前只有 PDF 資料，市場、天氣及賽果同步與匯入尚未提供。";
+  const importOnlyMessage = "此賽日支援下方快速貼上賠率及 CSV／JSON 本地匯入；自動網路同步目前僅限 2026-10-07。";
+  if (!serviceEligible) {
+    const removable = ["HISTORICAL_WEATHER"];
+    if (!importEligible) removable.push("POSTRACE_DATA", "MARKET_CONTEXT", "WEATHER_CONTEXT");
+    else if (window.POSTRACE_DATA && window.POSTRACE_DATA.meetingId && window.POSTRACE_DATA.meetingId !== meetingId) {
+      removable.push("POSTRACE_DATA");
+    }
+    for (const key of removable) delete window[key];
+  }
+  const signals = window.RacecardSignals;
+  const labels = engine.LABELS;
+  const state = {
+    compare: new Map(), notice: "", plan: null, review: null, pool: "QIN",
+    ticketError: "", ticketBusy: false, ticketRevision: 0, ticketValues: {},     focusAfterRender: "", raceColumnsExpanded: false,
+    raceInfoExpanded: false,     badgeLegendOpen: false, probabilityLegendOpen: false, expandedRunners: new Set(), selectedBreakdownKey: "",
+    adviceBankroll: 100, adviceSplit: "equal", advicePool: "WIN",
+    kelly: { bankroll: 10000, fraction: 0.25, minEdge: 0.05, maxSingle: 0.02, maxRace: 0.05, pool: "WIN" },
+    adviceCustomPercent: { WIN: 16, PLA: 14, QIN: 14, QPL: 14, FCT: 14, TCE: 14, TRI: 14 },
+    adviceCustomDraft: { WIN: 16, PLA: 14, QIN: 14, QPL: 14, FCT: 14, TCE: 14, TRI: 14 },
+    weatherScenario: "unknown",
+    raceWetOnly: false,
+    wetFinder: {
+      open: false,
+      surface: "all",
+      placedOnly: false,
+      sameVenue: false,
+      sameDistance: false,
+      raceNo: "all",
+    },
+    postrace: {
+      api: false, token: "", snapshot: window.POSTRACE_DATA || null, job: null,
+      error: "", polling: false, initialized: false,
+    },
+    contextSync: {
+      context: null, job: null, error: "", polling: false, importing: false,
+    },
+    historicalWeather: {
+      data: window.HISTORICAL_WEATHER || null, job: null, error: "", polling: false,
+    },
+  };
+  let dialogTrigger = null;
+  const esc = (x) => String(x ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const scoreText = (x) => Number.isFinite(x) ? x.toFixed(1) : "—";
+  function numericSpread(values) {
+    const finite = values.filter((value) => Number.isFinite(value));
+    if (finite.length < 2) return null;
+    return Math.max(...finite) - Math.min(...finite);
+  }
+  function rankBySpread(items) {
+    return items.map((item, index) => ({ ...item, index })).sort((a, b) => {
+      if (a.spread == null && b.spread == null) return a.index - b.index;
+      if (a.spread == null) return 1;
+      if (b.spread == null) return -1;
+      return b.spread - a.spread || a.index - b.index;
+    });
+  }
+  const money = (cents) => Number.isSafeInteger(cents) ? `HK$ ${(cents / 100).toFixed(2)}` : "未可用";
+  const eid = (race, entry) => entry.id || `${meetingId}-R${race.no}-${entry.code}`;
+  const rid = (race) => race.id || `${meetingId}-R${race.no}`;
+  const racePath = (race) => `${home}/races/${race.no}`;
+  const baseWeights = { ...engine.WEIGHTS };
+  let customWeights = { ...baseWeights };
+  try {
+    const saved = JSON.parse(localStorage.getItem(weightsKey) || "null");
+    if (saved) { engine.normalizeWeights(saved); customWeights = saved; }
+  } catch { /* Private/file storage may be unavailable. Defaults remain usable. */ }
+  const styleStorageKey = `guyan-running-style-v1:${meetingDate}`;
+  let manualRunningStyles = {};
+  let storageRestricted = false;
+  function loadReconciledStyles() {
+    let raw = null;
+    try { raw = JSON.parse(localStorage.getItem(styleStorageKey) || "null"); } catch { storageRestricted = true; return {}; }
+    if (!raw || typeof raw !== "object") return {};
+    const draftStyles = raw.styles && typeof raw.styles === "object" ? raw.styles : raw;
+    const diskExtractedAt = Date.parse(data.source?.extractedAt || "");
+    const diskSha = data.source?.sha256 || "";
+    const diskEntries = new Map();
+    for (const r of data.races || []) {
+      for (const e of r.entries || []) diskEntries.set(eid(r, e), e);
+    }
+    const reconciled = {};
+    let pruned = false;
+    for (const [id, entryVal] of Object.entries(draftStyles)) {
+      const value = typeof entryVal === "string" ? entryVal : entryVal?.value;
+      const reviewedAt = typeof entryVal === "object" ? entryVal?.reviewedAt : raw.draftUpdatedAt;
+      if (!["front", "prominent", "midfield", "closer"].includes(value)) { pruned = true; continue; }
+      const diskEntry = diskEntries.get(id);
+      const diskStyle = diskEntry?.features?.runningStyle;
+      const draftTime = Date.parse(reviewedAt || "");
+      const diskTime = Date.parse(diskStyle?.reviewedAt || "");
+      // Prune stale local draft when disk asset already contains a newer manual_verified review
+      if (diskStyle?.status === "manual_verified" && Number.isFinite(diskTime) && (!Number.isFinite(draftTime) || diskTime >= draftTime)) {
+        pruned = true;
+        continue;
+      }
+      if (raw.baseAssetSha256 && diskSha && raw.baseAssetSha256 !== diskSha && Number.isFinite(diskExtractedAt) && Number.isFinite(draftTime) && diskExtractedAt > draftTime) {
+        pruned = true;
+        continue;
+      }
+      reconciled[id] = {
+        value,
+        reviewAction: typeof entryVal === "object" && entryVal?.reviewAction ? entryVal.reviewAction : "user_confirmed",
+        reviewedAt: reviewedAt || new Date().toISOString(),
+      };
+    }
+    if (pruned) {
+      try {
+        if (Object.keys(reconciled).length) {
+          localStorage.setItem(styleStorageKey, JSON.stringify({ baseAssetSha256: diskSha, draftUpdatedAt: new Date().toISOString(), styles: reconciled }));
+        } else {
+          localStorage.removeItem(styleStorageKey);
+        }
+      } catch { storageRestricted = true; }
+    }
+    return reconciled;
+  }
+  manualRunningStyles = loadReconciledStyles();
+  function route() {
+    const raw = location.hash.slice(1) || home;
+    const at = raw.indexOf("?");
+    return { path: at < 0 ? raw : raw.slice(0, at), params: new URLSearchParams(at < 0 ? "" : raw.slice(at + 1)) };
+  }
+  const currentRace = () => {
+    const match = route().path.match(/^\/meetings\/(\d{4}-\d{2}-\d{2})\/races\/([1-9]\d*)$/);
+    return match && match[1] === meetingDate ? data.races.find((r) => r.no === Number(match[2])) : null;
+  };
+  function scenario() {
+    const value = route().params.get("scenario") || "normal";
+    return Object.hasOwn(engine.PACE, value) ? value : "normal";
+  }
+  function analyze(race) {
+    const hasOverrides = race.entries.some((e) => Object.hasOwn(manualRunningStyles, eid(race, e)));
+    const targetRace = hasOverrides
+      ? {
+          ...race,
+          entries: race.entries.map((e) => {
+            const rec = manualRunningStyles[eid(race, e)];
+            const style = typeof rec === "string" ? rec : rec?.value;
+            if (!style) return e;
+            return {
+              ...e,
+              features: {
+                ...(e.features || {}),
+                runningStyle: {
+                  value: style,
+                  status: "manual_verified",
+                  reviewAction: rec?.reviewAction || "user_confirmed",
+                  reviewedAt: rec?.reviewedAt || new Date().toISOString(),
+                  sourceRefs: ["manual-pace-review"],
+                },
+              },
+            };
+          }),
+        }
+      : race;
+    const base = engine.analyze(targetRace, scenario(), { weights: customWeights, asOf: data.source.capturedAt });
+    if (customWeights || !engine.analyzeV2 || !window.MarketHeatEngine) return base;
+    const quotes = latestMarketQuotes(targetRace);
+    const winOddsMap = {};
+    for (const item of base.allResults) {
+      const no = engine.fact(item.entry, "no");
+      const quote = quotes[`WIN:${no}`]?.quote?.value?.value;
+      if (Number.isFinite(quote)) winOddsMap[String(no)] = quote;
+    }
+    const blended = Object.keys(winOddsMap).length === base.allResults.length
+      ? engine.analyzeV2(targetRace, { scenario: scenario(), asOf: data.source.capturedAt, winOddsMap }) : null;
+    if (!blended?.blendApplied) return base;
+    const rescored = base.allResults.map((item) => ({ ...item, score: (blended.probabilities[String(engine.fact(item.entry, "no"))]?.pWin || 0) * 100 }));
+    rescored.sort((a, b) => b.score - a.score);
+    const ranked = rescored.filter((item) => Number.isFinite(item.score));
+    ranked.forEach((item, index) => { item.rank = index + 1; });
+    return { ...base, allResults: rescored, results: ranked, modelVersion: blended.modelVersion };
+  }
+  function paramsUrl(path, changes = {}) {
+    const p = route().params;
+    Object.entries(changes).forEach(([key, value]) => value == null ? p.delete(key) : p.set(key, value));
+    return `${path}${p.size ? `?${p}` : ""}`;
+  }
+  function goto(path) {
+    if (location.hash.slice(1) === path) render();
+    else location.hash = path;
+  }
+  function notify(text) {
+    state.notice = text;
+    document.getElementById("live-status").textContent = text;
+  }
+  const localServiceMode = () => serviceEligible && window.MeetingSelector?.serviceEnabled(meetingDate)
+    && location.protocol === "http:"
+    && location.hostname === "127.0.0.1";
+  const localImportMode = () => importEligible && location.protocol === "http:" && location.hostname === "127.0.0.1";
+  const marketContext = () => (importEligible && window.MARKET_CONTEXT && (!window.MARKET_CONTEXT.meetingId || window.MARKET_CONTEXT.meetingId === meetingId) && window.MARKET_CONTEXT)
+    || { status: "unavailable", snapshots: [] };
+  const weatherContext = () => (importEligible && window.WEATHER_CONTEXT && (!window.WEATHER_CONTEXT.meetingId || window.WEATHER_CONTEXT.meetingId === meetingId) && window.WEATHER_CONTEXT)
+    || { status: "unavailable", snapshots: [] };
+  function weatherForRace(race) {
+    const snapshots = Array.isArray(weatherContext().snapshots) ? weatherContext().snapshots : [];
+    const raceEventAt = Date.parse(`${meetingDate}T${race.time}:00+08:00`);
+    return snapshots
+      .filter((snapshot) => snapshot.meetingId === meetingId
+        && snapshot.venue === engine.fact(race, "venue")
+        && Number.isFinite(raceEventAt)
+        && Date.parse(snapshot.asOf || "") < raceEventAt)
+      .sort((a, b) => Date.parse(b.asOf) - Date.parse(a.asOf))[0] || null;
+  }
+  function weatherScenarioOptions() {
+    return [["unknown", "未有天氣快照"], ["dry", "乾地情境"], ["showers", "陣雨／慢地情境"], ["wet", "濕地情境"]];
+  }
+  function renderWeatherContext(race, analysis = null) {
+    const snapshot = weatherForRace(race);
+    const weather = window.WeatherEngine;
+    if (!weather) return `<div class="blocked">天氣引擎未載入；不改變基準排名。</div>`;
+    const scenario = state.weatherScenario !== "unknown"
+      ? state.weatherScenario
+      : snapshot?.scenario?.value || "unknown";
+    const features = analysis
+      ? analysis.allResults.slice(0, 5).map((row) => {
+        const feature = weather.wetGoingFit(row.entry, race,
+          scenario === "showers" ? "yielding_or_slow" : scenario, data.source.capturedAt);
+        return { name: row.entry.name, feature };
+      })
+      : [];
+    const adjusted = snapshot && analysis ? weather.adjustRanking(race, analysis, snapshot) : null;
+    const featureRows = features.map(({ name, feature }) =>
+      `<div class="weather-feature-row"><span>${esc(name)}</span><strong>${feature.value == null ? "—" : scoreText(feature.value)}</strong><small>${esc(feature.note)}</small></div>`).join("");
+    return `<section class="weather-context">
+      <div class="weather-context-head"><div><strong>天氣／雨戰適性</strong><span>獨立於步速情境；不代表因果效果</span></div><span class="data-chip warn">${esc(snapshot ? (snapshot.status || "available") : "未提供")}</span></div>
+      <label class="toolbar-label" for="weather-scenario">研究情境</label>
+      <select class="select scenario-select" id="weather-scenario">${weatherScenarioOptions().map(([value, label]) =>
+        `<option value="${value}" ${scenario === value ? "selected" : ""}>${label}</option>`).join("")}</select>
+      ${snapshot ? `<p class="panel-note">來源：${esc(snapshot.provider || "—")} · 類型：${esc(snapshot.observationType || "—")} · 截止：${esc(snapshot.asOf || "—")} · ${esc(snapshot.verificationStatus || "未核實")}${Number.isFinite(snapshot.precipitationMm?.value) ? ` · 雨量 ${snapshot.precipitationMm.value}mm` : ""}${Number.isFinite(snapshot.temperatureC?.value) ? ` · ${snapshot.temperatureC.value}°C` : ""}${Number.isFinite(snapshot.humidityPct?.value) ? ` · 濕度 ${snapshot.humidityPct.value}%` : ""}</p>` :
+        `<div class="blocked">目前沒有獲批准的跑馬地／沙田天氣快照。預報、實況及官方 going 不會互相代替；這次不會改變 ranking-v1。</div>`}
+      ${adjusted?.applied ? `<div class="explain">已建立 <code>${esc(adjusted.modelVersion)}</code> 調整版；基準排名仍保留。${esc(adjusted.adjustmentReason || "")}</div>` : ""}
+      ${!snapshot && ["wet", "showers"].includes(scenario) ? '<div class="notice">假設敏感度：目前沒有天氣來源快照；以下濕地樣本只作歷史情境參考，未套用到排名。</div>' : ""}
+      ${featureRows || '<p class="panel-note">選擇有效天氣快照後顯示歷史雨／濕地樣本。</p>'}
+    </section>`;
+  }
+  async function localJson(path, options = {}) {
+    if (!localServiceMode() && !localImportMode()) throw new Error(serviceEligible || importEligible ? "本機服務未啟用。" : pdfOnlyMessage);
+    const response = await fetch(path, {
+      cache: "no-store",
+      ...options,
+      headers: { Accept: "application/json", ...(options.headers || {}) },
+    });
+    let body = null;
+    try { body = await response.json(); } catch { /* Error body may be unavailable. */ }
+    if (!response.ok) throw new Error(body?.message || `本機服務回覆 HTTP ${response.status}`);
+    return body;
+  }
+  function updatePostraceState(payload) {
+    if (!payload) return;
+    if (payload.snapshot) state.postrace.snapshot = payload.snapshot;
+    if (payload.job) state.postrace.job = payload.job;
+    if (payload.error) state.postrace.error = payload.error;
+  }
+  function schedulePostracePoll() {
+    if (!localServiceMode() || state.postrace.polling || state.postrace.job?.status !== "running") return;
+    state.postrace.polling = true;
+    window.setTimeout(async () => {
+      state.postrace.polling = false;
+      try {
+        updatePostraceState(await localJson("/api/postrace"));
+        if (state.postrace.job?.status === "running") schedulePostracePoll();
+        else {
+          render();
+          notify(state.postrace.job?.status === "complete"
+            ? "賽果及派彩更新完成。"
+            : "同步已結束；請查看各場保留及失敗狀態。");
+        }
+      } catch (error) {
+        state.postrace.error = error.message;
+        render();
+      }
+    }, 900);
+  }
+  function updateContextState(payload) {
+    if (!payload) return;
+    if (payload.context) {
+      state.contextSync.context = payload.context;
+      if (payload.context.marketContext) window.MARKET_CONTEXT = payload.context.marketContext;
+      if (payload.context.weatherContext) window.WEATHER_CONTEXT = payload.context.weatherContext;
+    }
+    if (payload.job) state.contextSync.job = payload.job;
+    if (payload.error) state.contextSync.error = payload.error;
+  }
+  function scheduleContextPoll() {
+    if (!localServiceMode() || state.contextSync.polling || state.contextSync.job?.status !== "running") return;
+    state.contextSync.polling = true;
+    window.setTimeout(async () => {
+      state.contextSync.polling = false;
+      try {
+        updateContextState(await localJson("/api/context"));
+        if (state.contextSync.job?.status === "running") scheduleContextPoll();
+        else {
+          render();
+          notify(state.contextSync.job?.status === "complete"
+            ? "市場及天氣更新完成。"
+            : "市場及天氣同步已結束；請查看來源狀態及時間限制。");
+        }
+      } catch (error) {
+        state.contextSync.error = error.message;
+        render();
+      }
+    }, 900);
+  }
+  function updateHistoricalWeatherState(payload) {
+    if (!payload) return;
+    if (payload.historicalWeather) {
+      state.historicalWeather.data = payload.historicalWeather;
+      window.HISTORICAL_WEATHER = payload.historicalWeather;
+    }
+    if (payload.job) state.historicalWeather.job = payload.job;
+    if (payload.error) state.historicalWeather.error = payload.error;
+  }
+  function scheduleHistoricalWeatherPoll() {
+    if (!localServiceMode() || state.historicalWeather.polling || state.historicalWeather.job?.status !== "running") return;
+    state.historicalWeather.polling = true;
+    window.setTimeout(async () => {
+      state.historicalWeather.polling = false;
+      try {
+        updateHistoricalWeatherState(await localJson("/api/historical-weather"));
+        if (state.historicalWeather.job?.status === "running") scheduleHistoricalWeatherPoll();
+        else {
+          render();
+          notify("歷史天氣資料同步完成；只作覆盤及研究標籤，不改動 ranking-v1。");
+        }
+      } catch (error) {
+        state.historicalWeather.error = error.message;
+        render();
+      }
+    }, 900);
+  }
+  async function initPostrace() {
+    if (state.postrace.initialized) return;
+    state.postrace.initialized = true;
+    if (!localServiceMode()) return;
+    try {
+      const session = await localJson("/api/session");
+      state.postrace.api = true;
+      state.postrace.token = session.token || "";
+      updatePostraceState(await localJson("/api/postrace"));
+      if (state.postrace.job?.status === "running") schedulePostracePoll();
+      if (route().path === "/research/review") render();
+      updateContextState(await localJson("/api/context"));
+      if (state.contextSync.job?.status === "running") scheduleContextPoll();
+      if (route().path === "/markets") render();
+      updateHistoricalWeatherState(await localJson("/api/historical-weather"));
+      if (state.historicalWeather.job?.status === "running") scheduleHistoricalWeatherPoll();
+    } catch (error) {
+      state.postrace.error = error.message;
+      if (route().path === "/research/review") render();
+    }
+  }
+  async function syncContext() {
+    if (!serviceEligible) { notify(pdfOnlyMessage); return; }
+    if (!localServiceMode() || !state.postrace.api || !state.postrace.token) {
+      notify("請用「啟動賽馬研究.command」開啟本機服務後更新；file:// 模式不會直接出網路請求。");
+      return;
+    }
+    if (state.contextSync.job?.status === "running") {
+      notify("市場及天氣同步正在進行，請稍候。");
+      return;
+    }
+    state.contextSync.error = "";
+    state.contextSync.job = { status: "running", completed: 0, total: 10 };
+    render();
+    notify("已開始讀取固定公開市場頁及天文台 current weather；GraphQL 若回 WHITELIST_ERROR 會停止，不會重試或繞過，亦不會提交投注。");
+    try {
+      updateContextState(await localJson("/api/context/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Local-Token": state.postrace.token },
+        body: JSON.stringify({ date: meetingDate, venue: data.source.venueCode }),
+      }));
+      scheduleContextPoll();
+    } catch (error) {
+      state.contextSync.job = { status: "failed", completed: 0, total: 10 };
+      state.contextSync.error = error.message;
+      render();
+      notify(`未能開始市場及天氣同步：${error.message}`);
+    }
+  }
+  async function ensureImportToken() {
+    if (!localImportMode()) return null;
+    if (state.postrace.token) return state.postrace.token;
+    const session = await localJson("/api/session");
+    state.postrace.api = true;
+    state.postrace.token = session.token;
+    return session.token;
+  }
+  async function importContextFiles() {
+    if (!importEligible) { notify(pdfOnlyMessage); return; }
+    if (!localImportMode()) {
+      notify("請用「啟動賽馬研究.command」開啟本機服務後匯入；file:// 模式不會直接寫入本機資料。");
+      return;
+    }
+    if (state.contextSync.importing) return;
+    const marketFile = document.getElementById("market-import-file")?.files?.[0] || null;
+    const weatherFile = document.getElementById("weather-import-file")?.files?.[0] || null;
+    if (!marketFile && !weatherFile) {
+      notify("請先選擇市場或天氣 CSV／JSON 檔案。");
+      return;
+    }
+    const read = async (file) => {
+      if (file.size > 10 * 1024 * 1024) throw new Error(`${file.name} 超過 10MB。`);
+      return { name: file.name, content: await file.text() };
+    };
+    state.contextSync.importing = true;
+    state.contextSync.error = "";
+    render();
+    try {
+      const token = await ensureImportToken();
+      const body = {
+        meetingId,
+        ...(marketFile ? { market: await read(marketFile) } : {}),
+        ...(weatherFile ? { weather: await read(weatherFile) } : {}),
+      };
+      const payload = await localJson("/api/context/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Local-Token": token },
+        body: JSON.stringify(body),
+      });
+      updateContextState({ context: payload.context });
+      notify("本地市場／天氣資料已匯入；只有通過時間及來源狀態的快照才會進分析。");
+    } catch (error) {
+      state.contextSync.error = error.message;
+      notify(`匯入失敗：${error.message}`);
+    } finally {
+      state.contextSync.importing = false;
+      render();
+    }
+  }
+  function buildQuickOddsCsv() {
+    const raceNo = Number(document.getElementById("quick-odds-race")?.value || 1);
+    const pool = document.getElementById("quick-odds-pool")?.value || "WIN";
+    const text = document.getElementById("quick-odds-text")?.value || "";
+    const race = data.races.find((r) => r.no === raceNo);
+    if (!race) throw new Error("找不到所選場次。");
+    const eventAt = `${meetingDate}T${race.time}:00+08:00`;
+    const eventMs = Date.parse(eventAt);
+    const nowMs = Date.now();
+    const asOfDate = Number.isFinite(eventMs) && nowMs < eventMs - 60000
+      ? new Date(nowMs) : new Date(eventMs - 5 * 60000);
+    const asOf = asOfDate.toISOString();
+    const rows = [];
+    const seen = new Set();
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const match = line.match(/^(\d{1,2})\s*(?:號)?[\s,:\t]+(\d+(?:\.\d{1,2})?)\s*(?:倍)?$/);
+      if (!match) throw new Error(`無法解析賠率列：「${line}」（請用「馬號 賠率」，例如：1 4.5）`);
+      const horseNo = Number(match[1]);
+      const quote = Number(match[2]);
+      if (horseNo < 1 || horseNo > 14 || !(quote > 1)) throw new Error(`無效馬號或賠率：「${line}」`);
+      if (seen.has(horseNo)) throw new Error(`同一批出現重複馬號：「${line}」`);
+      seen.add(horseNo);
+      rows.push([meetingId, raceNo, pool, `horse-${horseNo}`, eventAt, asOf, asOf, "", "", quote, "manual_quick_paste", ""].join(","));
+    }
+    if (!rows.length) throw new Error("請先貼上至少一筆賠率（每行「馬號 賠率」，例如：1 4.5）。");
+    const header = "meetingId,raceNo,pool,selectionKey,eventAt,capturedAt,asOf,totalPoolAmount,selectionPoolAmount,quote,sourceLabel,sourceUrl";
+    return { raceNo, pool, count: rows.length, csv: `${header}\n${rows.join("\n")}\n` };
+  }
+  async function quickImportOdds(downloadOnly = false) {
+    if (!importEligible) { notify(pdfOnlyMessage); return; }
+    state.contextSync.error = "";
+    try {
+      const built = buildQuickOddsCsv();
+      if (downloadOnly || !localImportMode()) {
+        const blob = new Blob([built.csv], { type: "text/csv;charset=utf-8" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = `market-odds-${meetingDate}-R${built.raceNo}-${built.pool}-${new Date().toISOString().replace(/[:.]/g, "-")}.csv`;
+        link.click();
+        URL.revokeObjectURL(link.href);
+        notify(`已匯出第 ${built.raceNo} 場 ${built.pool} 共 ${built.count} 筆標準賠率 CSV；若要直接寫入本機 context，請用「啟動賽馬研究.command」開啟。`);
+        return;
+      }
+      state.contextSync.importing = true;
+      render();
+      const token = await ensureImportToken();
+      const payload = await localJson("/api/context/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Local-Token": token },
+        body: JSON.stringify({
+          meetingId,
+          merge: true,
+          market: { name: `quick-odds-R${built.raceNo}-${built.pool}.csv`, content: built.csv },
+        }),
+      });
+      updateContextState({ context: payload.context });
+      notify(`已寫入第 ${built.raceNo} 場 ${built.pool} 共 ${built.count} 筆賠率快照；重複在不同時間貼上會自動累積時間線。`);
+    } catch (error) {
+      state.contextSync.error = error.message;
+      notify(`快速錄入失敗：${error.message}`);
+    } finally {
+      state.contextSync.importing = false;
+      render();
+    }
+  }
+  async function syncHistoricalWeather() {
+    if (!serviceEligible) { notify(pdfOnlyMessage); return; }
+    if (!localServiceMode() || !state.postrace.api || !state.postrace.token) {
+      notify("請用「啟動賽馬研究.command」開啟本機服務後更新；file:// 模式不會直接出網路請求。");
+      return;
+    }
+    if (state.historicalWeather.job?.status === "running") {
+      notify("歷史天氣同步正在進行，請稍候。");
+      return;
+    }
+    state.historicalWeather.error = "";
+    state.historicalWeather.job = { status: "running", completed: 0, total: 5 };
+    render();
+    try {
+      updateHistoricalWeatherState(await localJson("/api/historical-weather/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Local-Token": state.postrace.token },
+        body: JSON.stringify({ date: meetingDate, venue: data.source.venueCode }),
+      }));
+      scheduleHistoricalWeatherPoll();
+    } catch (error) {
+      state.historicalWeather.job = { status: "failed", completed: 0, total: 5 };
+      state.historicalWeather.error = error.message;
+      render();
+      notify(`未能開始歷史天氣同步：${error.message}`);
+    }
+  }
+  async function syncPostrace() {
+    if (!serviceEligible) { notify(pdfOnlyMessage); return; }
+    if (!localServiceMode() || !state.postrace.api || !state.postrace.token) {
+      notify("請用「啟動賽馬研究.command」開啟本機服務後更新；file:// 模式不會直接出網路請求。");
+      return;
+    }
+    if (state.postrace.job?.status === "running") {
+      notify("同步正在進行，請稍候。");
+      return;
+    }
+    state.postrace.error = "";
+    state.postrace.job = { status: "running", completed: 0, total: data.races.length };
+    render();
+    notify("已開始逐場讀取官方公開賽果頁；不會自動重試或提交投注。");
+    try {
+      updatePostraceState(await localJson("/api/postrace/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Local-Token": state.postrace.token },
+        body: JSON.stringify({ date: meetingDate, venue: data.source.venueCode }),
+      }));
+      schedulePostracePoll();
+    } catch (error) {
+      state.postrace.job = { status: "failed", completed: 0, total: data.races.length };
+      state.postrace.error = error.message;
+      render();
+      notify(`未能開始同步：${error.message}`);
+    }
+  }
+  function download(filename, contents, type = "application/json") {
+    const blob = new Blob([contents], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = filename; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notify(`已在本機匯出 ${filename}，沒有上傳。`);
+  }
+  function nav() {
+    const items = [[home, "賽日總覽"], ["/markets", "市場／來源"], ["/research/tickets", "注項試算"], ["/research/review", "賽後覆盤"]];
+    return `<nav class="section-nav" aria-label="工作區">${items.map(([url, text]) =>
+      `<a href="#${url}" ${route().path === url ? 'aria-current="page"' : ""}>${text}</a>`).join("")}</nav>`;
+  }
+  function retrospectiveBanner() {
+    return `<div class="retrospective-banner"><strong>${data.source.retrospective === true ? "事後重算提示" : "PDF 研究提示"}：</strong>${esc(researchNotice())}</div>`;
+  }
+  function researchNotice() {
+    return data.source.retrospective === true
+      ? `${meetingDate} 賽前快照於賽後擷取重算，並非當時已鎖定的預測；研究分數不是勝率。`
+      : `${meetingDate} 的 PDF 快照研究，未鎖定為正式賽前預測；研究分數不是勝率。`;
+  }
+  function heading(kicker, title, subtitle) {
+    return `<div class="race-view-top"><div><div class="eyebrow">${esc(kicker)}</div><h2>${esc(title)}</h2><p class="race-subtitle">${esc(subtitle)}</p></div></div>`;
+  }
+  let wetRunnersMemo = null;
+  function allWetRunners() {
+    if (wetRunnersMemo) return wetRunnersMemo;
+    const weather = window.WeatherEngine;
+    if (!weather?.collectMeetingWetRunners) return [];
+    const ctx = window.MEETING_CONTEXT;
+    const contextRows = ctx?.meetingDate === meetingDate && ctx?.rankingEligible === false
+      ? (ctx.rainExperience?.rows || []) : [];
+    wetRunnersMemo = weather.collectMeetingWetRunners(data, {
+      contextRows,
+      asOf: data.source.capturedAt,
+    });
+    return wetRunnersMemo;
+  }
+  function wetSummaryForEntry(race, entry) {
+    const no = engine.fact(entry, "no");
+    const found = allWetRunners().find((row) => row.raceNo === race.no && row.horseNo === no);
+    if (found) return found;
+    const weather = window.WeatherEngine;
+    if (!weather?.extractWetRecords) return null;
+    return weather.extractWetRecords(entry, { race, asOf: data.source.capturedAt });
+  }
+  function wetBadgeText(summary) {
+    if (!summary || !summary.totalSample) return "";
+    const parts = [];
+    if (summary.turfSample > 0) {
+      parts.push(`草濕 ${summary.turfTop3}/${summary.turfSample}${summary.turfWins > 0 ? ` · ${summary.turfWins}W` : ""}`);
+    }
+    if (summary.allWeatherSample > 0) {
+      parts.push(`泥濕 ${summary.allWeatherTop3}/${summary.allWeatherSample}`);
+    }
+    return parts.join(" / ");
+  }
+  function formatWetRecordLine(rec) {
+    const vLabel = venueLabel(rec.venue) || "—";
+    const sLabel = rec.surface === "TURF" ? "草地" : rec.surface === "ALL_WEATHER" ? "全天候" : "—";
+    const dist = rec.distanceM ? `${rec.distanceM}m` : "—";
+    return `${rec.date || "—"} ${vLabel}${sLabel} ${dist} ${rec.going} 第${rec.placing}/${rec.fieldSize}`;
+  }
+  function renderWetRunnersFinder() {
+    const all = allWetRunners();
+    const turfCount = all.filter((r) => r.turfSample > 0).length;
+    const turfTop3Count = all.filter((r) => r.turfTop3 > 0).length;
+    const f = state.wetFinder;
+    const filtered = all.filter((row) => {
+      if (f.surface === "turf" && row.turfSample === 0) return false;
+      if (f.surface === "aw" && row.allWeatherSample === 0) return false;
+      if (f.raceNo !== "all" && row.raceNo !== Number(f.raceNo)) return false;
+      if (f.placedOnly) {
+        const hit = f.surface === "turf" ? row.turfTop3 > 0 : f.surface === "aw" ? row.allWeatherTop3 > 0 : row.totalTop3 > 0;
+        if (!hit) return false;
+      }
+      if (f.sameVenue && row.sameVenueTurfSample === 0) return false;
+      if (f.sameDistance && row.sameDistanceTurfSample === 0) return false;
+      return true;
+    });
+    const ctx = window.MEETING_CONTEXT;
+    const weatherNote = ctx?.meetingDate === meetingDate && ctx?.weather?.warnings?.length
+      ? ` · 現時警告：${ctx.weather.warnings.join("、")}`
+      : "";
+    return `<section class="panel wet-finder-panel">
+      <div class="wet-finder-head">
+        <div>
+          <div class="eyebrow">WET-GOING FINDER · 獨立於 RANKING-V1</div>
+          <h3>調取有落雨／濕地經驗的馬匹</h3>
+          <p class="panel-note">全賽日共 <strong>${all.length}</strong> 匹有濕地往績（草地濕地 <strong>${turfCount}</strong> 匹、曾於草地濕地上名 <strong>${turfTop3Count}</strong> 匹）${esc(weatherNote)}</p>
+        </div>
+        <button class="primary-btn" id="toggle-wet-finder" type="button" data-action="toggle-wet-finder" aria-expanded="${f.open ? "true" : "false"}">${f.open ? "收合調取清單" : "一鍵調取落雨馬"}</button>
+      </div>
+      ${f.open ? `<div class="wet-finder-body">
+        <div class="wet-filter-bar">
+          <label class="sort-label">場地表面
+            <select class="select" id="wet-filter-surface">
+              <option value="all" ${f.surface === "all" ? "selected" : ""}>全部濕地 (${all.length})</option>
+              <option value="turf" ${f.surface === "turf" ? "selected" : ""}>只看草地濕地 (${turfCount})</option>
+              <option value="aw" ${f.surface === "aw" ? "selected" : ""}>僅含全天候濕地</option>
+            </select>
+          </label>
+          <label class="sort-label">場次
+            <select class="select" id="wet-filter-race">
+              <option value="all" ${f.raceNo === "all" ? "selected" : ""}>全部場次</option>
+              ${data.races.map((r) => `<option value="${r.no}" ${String(f.raceNo) === String(r.no) ? "selected" : ""}>第 ${r.no} 場</option>`).join("")}
+            </select>
+          </label>
+          <label class="wet-check"><input type="checkbox" id="wet-filter-placed" ${f.placedOnly ? "checked" : ""}> 只看濕地上名（前三）</label>
+          <label class="wet-check"><input type="checkbox" id="wet-filter-venue" ${f.sameVenue ? "checked" : ""}> 同場地草地（${esc(venue)}）</label>
+          <label class="wet-check"><input type="checkbox" id="wet-filter-distance" ${f.sameDistance ? "checked" : ""}> 相近途程草地（±200m）</label>
+        </div>
+        <div class="table-wrap"><table class="wet-table">
+          <thead><tr><th>場次／馬匹</th><th>草地濕地（前3/賽）</th><th>全天候濕地</th><th>濕地均分</th><th>濕地往績明細（新→舊）</th></tr></thead>
+          <tbody>${filtered.map((row) => {
+            const turfLabel = row.turfSample ? `${row.turfTop3}/${row.turfSample}${row.turfWins ? ` (${row.turfWins}W)` : ""}` : "—";
+            const awLabel = row.allWeatherSample ? `${row.allWeatherTop3}/${row.allWeatherSample}` : "—";
+            const avg = row.turfAvgPerfScore ?? row.avgPerfScore;
+            return `<tr>
+              <td><a class="wet-race-link" href="#${racePath(row.race)}">R${row.raceNo}</a> <button class="horse-link" data-action="horse" data-race="${row.raceNo}" data-horse="${row.horseNo}"><span class="horse-no">${row.horseNo}</span> ${esc(row.horseName)}</button><span class="table-secondary">${esc(row.jockey)} · ${esc(row.trainer)}</span></td>
+              <td><strong class="${row.turfTop3 > 0 ? "wet-hit" : ""}">${esc(turfLabel)}</strong></td>
+              <td>${esc(awLabel)}</td>
+              <td>${avg == null ? "—" : scoreText(avg)}</td>
+              <td><div class="wet-record-list">${row.records.map((rec) => `<span class="wet-pill ${rec.surface === "TURF" ? "turf" : "aw"} ${rec.isTop3 ? "top3" : ""}">${esc(formatWetRecordLine(rec))}</span>`).join("")}</div></td>
+            </tr>`;
+          }).join("") || '<tr><td colspan="5">沒有符合篩選條件的落雨／濕地經驗馬匹。</td></tr>'}</tbody>
+        </table></div>
+        <p class="panel-note">說明：草地濕地代碼為 GY（好至黏）、Y（黏）、SY（黏至軟）、S（軟）、H（重／大爛）；全天候濕地為 WS（濕慢）、WF（濕快）、SE（封地）。已自動合併本機保存的賽前官方賽果庫。</p>
+      </div>` : ""}
+    </section>`;
+  }
+
+  function renderOverview() {
+    return `<section class="hero">
+      <div class="hero-copy"><div class="hero-kicker">${esc(venue)} · ${esc(data.source.course)} · ${esc(meetingDate)}</div>
+        <h2>每一個排名，<br>都看得到依據。</h2>
+        <p>從官方馬簿拆解近績、條件、檔位與人馬統計。比較訊號、調整權重，再追溯原始資料。</p>
+        <div class="notice">資料截點：${esc(data.source.capturedAt)}。${esc(researchNotice())}</div>
+      </div>
+      <div class="hero-side"><div class="eyebrow">YOUR LOCAL RESEARCH DESK</div><div class="hero-counts"><div><strong>${data.races.length}</strong><span>場${esc(venue)}賽事</span></div><div><strong>${entryCount}</strong><span>匹正選馬快照</span></div></div><p class="panel-note">可外部請求 · 但不連接真實投注<br>PDF 文字層核對 · 圖像跑法待覆核</p></div>
+      </section>
+      <div class="toolbar"><div><div class="eyebrow">MEETING OVERVIEW</div><h3>${esc(meetingDate)} · ${esc(venue)} · ${data.races.length} 場</h3></div><span class="toolbar-label">${customLabel()} · 相對研究訊號</span></div>
+      ${window.BACKTEST_SUMMARY_V1 ? `<section class="panel benchmark-panel" style="margin-bottom:20px"><div class="panel-head"><div><div class="eyebrow">WALK-FORWARD OOS BENCHMARK</div><h3>歷史回測校準摘要（${esc(window.BACKTEST_SUMMARY_V1.protocol?.totalValidRaces ?? 265)} 場底座 · ${esc(window.BACKTEST_SUMMARY_V1.protocol?.oosRaceCount ?? 187)} 場樣本外）</h3></div><span class="tag">${esc(window.BACKTEST_SUMMARY_V1.protocol?.oosMeetings || "")}</span></div><div class="context-strip">${[
+        ["基準 B0 LogLoss", String(window.BACKTEST_SUMMARY_V1.fullOos178?.B0_uniform?.log_loss_multiclass ?? "—")],
+        ["v1 校準 LogLoss", String(window.BACKTEST_SUMMARY_V1.fullOos178?.B2_v1_fixed_cal?.log_loss_multiclass ?? "—")],
+        ["v2 Logit LogLoss", String(window.BACKTEST_SUMMARY_V1.fullOos178?.U1_v2_logit?.log_loss_multiclass ?? "—")],
+        ["v2+市場 Blending", `${window.BACKTEST_SUMMARY_V1.fullOos178?.U2_blend_open_fallback?.log_loss_multiclass ?? "—"} (Top3 ${(Number(window.BACKTEST_SUMMARY_V1.fullOos178?.U2_blend_open_fallback?.top3_win_hit || 0) * 100).toFixed(1)}%)`],
+        ["5分鐘子集 Top3", `${(Number(window.BACKTEST_SUMMARY_V1.fiveMinSubset119?.U2_blend_5m?.top3_win_hit || 0) * 100).toFixed(1)}% (119場)`],
+        ["前瞻 β (Steam/WP)", "0（診斷模式待累積）"],
+      ].map(([k, v]) => `<div class="context-item"><span>${k}</span><strong>${esc(v)}</strong></div>`).join("")}</div></section>` : ""}
+      ${renderWetRunnersFinder()}
+      <section class="race-grid">${data.races.map((race) => {
+        const result = engine.analyze(race, "normal", { weights: customWeights, asOf: data.source.capturedAt });
+        return `<article class="race-card"><div class="race-head"><div class="race-no">${String(race.no).padStart(2, "0")}</div><span class="race-time">${esc(race.time)}</span></div>
+          <h3 class="race-name">${esc(race.name)}</h3><div class="race-meta"><span class="tag">${esc(race.className)}</span><span class="tag muted">${race.distance} 米</span><span class="tag muted">${result.results.length}／${race.entries.length} 匹可分析</span></div>
+          <hr class="card-rule"><div class="mini-list">${result.results.slice(0, 3).map((item, i) => {
+            const latest = latestMarketQuotes(race);
+            const badge = (label, value) => `<span class="odds-badge"><b>${label}</b>${Number.isFinite(value) ? Number(value).toFixed(2) : "未提供"}</span>`;
+            return `<div class="mini-row"><span class="rank-pill ${i ? "alt" : ""}">${item.rank}</span><span>${esc(item.entry.name)}<span class="odds-badges">${badge("獨贏", latest[`WIN:${item.entry.no}`]?.quote?.value?.value)}${badge("位置", latest[`PLA:${item.entry.no}`]?.quote?.value?.value)}</span></span><span class="mini-score">${scoreText(item.score)}</span></div>`;
+          }).join("") || '<p class="panel-note">資料不足，未有有效排名。</p>'}</div>
+          <a class="card-action" href="#${racePath(race)}">開啟第 ${race.no} 場研究工作台 <span aria-hidden="true">↗</span></a></article>`;
+      }).join("")}</section>`;
+  }
+  const customLabel = () => Object.keys(baseWeights).every((k) => customWeights[k] === baseWeights[k]) ? "ranking-v1" : "自訂權重情境";
+  function renderOfficialTurf(race) {
+    const data = window.OFFICIAL_TURF;
+    const meeting = data?.meetings?.find((item) => item.meetingDate === meetingDate);
+    const matched = meeting?.races?.find((item) => item.raceNo === race.no);
+    if (!matched) return "";
+    return `<div class="explain"><strong>官方草地資料</strong><br>${esc(matched.course)} · ${esc(matched.going)} · ${esc(matched.distance)} 米<br><small>來自已保存官方賽果；風速頁沒有直接提供草地風速，因此沒有加入風向或風速。</small></div>`;
+  }
+  function renderMeetingContext(race) {
+    const context = window.MEETING_CONTEXT;
+    const weatherBlock = (() => {
+      if (!context || context.meetingDate !== meetingDate || context.rankingEligible !== false) return "";
+      const weather = context.weather || {};
+      const stations = (weather.stations || []).map((station) => {
+        const rain = station.rainfallMinMm == null ? "雨量未提供" : `${station.rainfallMinMm}–${station.rainfallMaxMm} mm`;
+        return `<div class="context-item"><span>${esc(station.place)}${station.rainfallProxy ? "（雨量用灣仔）" : ""}</span><strong>${esc(station.temperatureC)}°C · ${esc(rain)}</strong></div>`;
+      }).join("");
+      return `<strong>地區天氣 · ${esc(weather.updateTime || "未提供")}</strong><br>${stations}<br>${(weather.warnings || []).map(esc).join("；") || "沒有天氣警告"}<br>`;
+    })();
+    const raceWet = allWetRunners().filter((row) => row.raceNo === race.no);
+    const turfWet = raceWet.filter((row) => row.turfSample > 0);
+    const awOnly = raceWet.filter((row) => row.turfSample === 0 && row.allWeatherSample > 0);
+    const formatItem = (row) => `<button class="horse-link inline-wet-link" data-action="horse" data-race="${race.no}" data-horse="${row.horseNo}">${row.horseNo} ${esc(row.horseName)}</button> (${row.turfSample ? `草濕${row.turfTop3}/${row.turfSample}` : `泥濕${row.allWeatherTop3}/${row.allWeatherSample}`})`;
+    const rainSummary = raceWet.length
+      ? `${turfWet.length ? `草地濕地（${turfWet.length} 匹）：${turfWet.map(formatItem).join("、")}` : "本場無草地濕地往績"}${awOnly.length ? `<br>僅全天候濕地（${awOnly.length} 匹）：${awOnly.map(formatItem).join("、")}` : ""}`
+      : "本場近五仗及已保存官方賽果均無濕地樣本";
+    return `<div class="explain">${weatherBlock}<strong>本場落雨／濕地經驗（點擊查看明細）</strong><br>${rainSummary}<br><small>區分草地與全天候濕地，只供對照，不改變 ranking-v1。</small></div>`;
+  }
+  function weightControls() {
+    return `<details class="weight-controls"><summary>自訂訊號權重 · ${customLabel()}</summary><form id="weight-form">
+      ${Object.keys(labels).map((key) => `<label class="weight-row" for="weight-${key}"><span>${labels[key]}</span><input id="weight-${key}" name="${key}" type="number" min="0" max="100" step="1" value="${customWeights[key]}" required></label>`).join("")}
+      <p class="panel-note">按比例正規化至 100%；零權重不參與計算。儲存於本機瀏覽器，不上傳。</p>
+      <div class="button-row"><button class="primary-btn" type="submit">套用權重</button><button class="ghost-btn" type="button" data-action="reset-weights">重設</button></div></form></details>`;
+  }
+  const ADVICE_POOLS = [
+    ["WIN", "獨贏", 1, false], ["PLA", "位置", 1, false], ["QIN", "連贏", 2, false],
+    ["QPL", "位置Q", 2, false], ["FCT", "二重彩", 2, true], ["TCE", "三重彩", 3, true], ["TRI", "單T", 3, false],
+  ];
+  function adviceBankrollValue(value = state.adviceBankroll) {
+    const amount = Number(value);
+    return Number.isInteger(amount) && amount >= 10 && amount <= 100000 ? amount : null;
+  }
+  function allocateIntegerWeights(items, weights, bankroll) {
+    const safeWeights = weights.map((weight) => Math.max(0, weight));
+    const weightTotal = safeWeights.reduce((sum, weight) => sum + weight, 0);
+    const usable = weightTotal > 0 ? safeWeights : items.map(() => 1);
+    const usableTotal = usable.reduce((sum, weight) => sum + weight, 0);
+    let remainder = bankroll;
+    return items.map((item, index) => {
+      const stake = index === items.length - 1 ? remainder : Math.min(Math.round(usable[index] / usableTotal * bankroll), Math.max(0, remainder));
+      remainder -= stake;
+      return { item, stake };
+    });
+  }
+  function adviceSplitPercents() {
+    if (state.adviceSplit === "weighted") return [25, 25, 10, 10, 10, 10, 10];
+    if (state.adviceSplit === "custom") return ADVICE_POOLS.map(([code]) => state.adviceCustomDraft[code]);
+    return [16, 14, 14, 14, 14, 14, 14];
+  }
+  function adviceComboKey(pool, horses) {
+    const ordered = ["FCT", "TCE"].includes(pool);
+    const numbers = ordered ? horses.map((item) => item.entry.no) : horses.map((item) => item.entry.no).sort((a, b) => a - b);
+    return `${ordered ? "ordered" : "combo"}-${numbers.join("-")}`;
+  }
+  function adviceSingleOptions(rows, quotes, pool) {
+    const eligible = rows.filter((item) => item.rank && Number.isFinite(item.score) && Number.isFinite(quotes[`${pool}:${item.entry.no}`]?.quote?.value?.value));
+    if (!eligible.length) return [];
+    const marketRank = new Map([...eligible].sort((a, b) => quotes[`${pool}:${a.entry.no}`].quote.value.value - quotes[`${pool}:${b.entry.no}`].quote.value.value).map((item, index) => [item.entry.no, index + 1]));
+    const ranked = eligible.map((item) => ({ item, gap: marketRank.get(item.entry.no) - item.rank }));
+    const selected = [
+      ...ranked.filter((item) => item.gap >= 3).sort((a, b) => b.gap - a.gap || a.item.rank - b.item.rank).slice(0, 3),
+      ...ranked.filter((item) => item.gap <= -3).sort((a, b) => a.gap - b.gap || a.item.rank - b.item.rank).slice(0, 3),
+    ];
+    return [...new Map(selected.map((item) => [item.item.entry.no, item])).values()].map((item) => ({
+      horses: [item.item], score: item.item.score, gap: item.gap, marketRank: marketRank.get(item.item.entry.no),
+      quote: quotes[`${pool}:${item.item.entry.no}`].quote.value.value,
+    }));
+  }
+  function adviceComboOption(rows, quotes, pool, count, ordered) {
+    const ranked = rows.filter((item) => item.rank && Number.isFinite(item.score)).sort((a, b) => a.rank - b.rank);
+    if (ranked.length < count || ranked[count - 1].rank !== count) return [];
+    const horses = ranked.slice(0, count);
+    const key = adviceComboKey(pool, horses);
+    const quote = quotes[`${pool}:${key}`]?.quote?.value?.value;
+    return [{ horses, score: horses.reduce((sum, item) => sum + item.score, 0), quote: Number.isFinite(quote) && quote > 1 ? quote : null, ordered }];
+  }
+  function normalizedClass(value) {
+    const named = { 第一班: "1", 第二班: "2", 第三班: "3", 第四班: "4", 第五班: "5" };
+    return named[value] || (value == null ? null : String(value));
+  }
+  function placeHistoryFor(entry) {
+    const cutoff = Date.parse(data.source.capturedAt);
+    const lines = [];
+    for (const meeting of window.SHEET_HISTORY?.meetings || []) {
+      const date = Date.parse(`${meeting.date}T00:00:00+08:00`);
+      if (!(date < cutoff)) continue;
+      for (const race of meeting.races) {
+        const runner = race.runners.find((item) => item.name === entry.name);
+        if (!runner || runner.finish < 1 || runner.finish > runner.fieldSize) continue;
+        lines.push({ date: meeting.date, venue: null, distance: race.distance, classBand: normalizedClass(race.classBand), finish: runner.finish, fieldSize: runner.fieldSize });
+      }
+    }
+    for (const line of entry.formLines || []) {
+      const date = Date.parse(line.date?.value || line.date);
+      const finish = Number(line.placing?.value ?? line.placing);
+      const fieldSize = Number(line.fieldSize?.value ?? line.fieldSize);
+      if (!(date < cutoff) || !Number.isInteger(finish) || finish < 1 || finish > fieldSize) continue;
+      const key = `${new Date(date).toISOString().slice(0, 10)}:${finish}:${fieldSize}`;
+      if (lines.some((item) => `${item.date}:${item.finish}:${item.fieldSize}` === key)) continue;
+      lines.push({ date: new Date(date).toISOString().slice(0, 10), venue: line.venue?.value ?? line.venue ?? null, distance: Number(line.distanceM?.value ?? line.distanceM), classBand: normalizedClass(line.classBand?.value ?? line.classBand), finish, fieldSize });
+    }
+    return lines;
+  }
+  function advicePlaceOptions(race, rows, quotes) {
+    const raceClass = normalizedClass(engine.fact(race, "classBand") || engine.fact(race, "className"));
+    const profiles = rows.filter((item) => item.rank).map((item) => {
+      const history = placeHistoryFor(item.entry);
+      const conditional = history.filter((line) => line.venue === race.venue && line.distance === race.distance && line.classBand === raceClass);
+      const selected = conditional.length ? conditional : history;
+      const top3 = selected.filter((line) => line.finish <= 3).length;
+      return { item, sample: selected.length, top3, conditional: conditional.length > 0 };
+    }).filter((profile) => profile.top3 > 0);
+    if (profiles.length < 2) return [];
+    const pairs = [];
+    for (let left = 0; left < profiles.length; left += 1) {
+      for (let right = left + 1; right < profiles.length; right += 1) {
+        const horses = [profiles[left], profiles[right]].sort((a, b) => a.item.entry.no - b.item.entry.no);
+        pairs.push({ horses: horses.map((profile) => profile.item), profiles: horses, score: horses[0].top3 + horses[1].top3, quote: null });
+      }
+    }
+    pairs.sort((a, b) => Math.min(b.profiles[0].top3, b.profiles[1].top3) - Math.min(a.profiles[0].top3, a.profiles[1].top3)
+      || b.score - a.score
+      || (b.profiles[0].top3 / b.profiles[0].sample + b.profiles[1].top3 / b.profiles[1].sample) - (a.profiles[0].top3 / a.profiles[0].sample + a.profiles[1].top3 / a.profiles[1].sample)
+      || (a.profiles[0].item.rank + a.profiles[1].item.rank) - (b.profiles[0].item.rank + b.profiles[1].item.rank)
+      || a.profiles[0].item.entry.no - b.profiles[0].item.entry.no);
+    return pairs.slice(0, 3).map((pair) => {
+      const key = adviceComboKey("QPL", pair.horses);
+      const quote = quotes[`QPL:${key}`]?.quote?.value?.value;
+      return { ...pair, ordered: false, quote: Number.isFinite(quote) && quote > 1 ? quote : null };
+    });
+  }
+  function advicePoolOptions(race, rows, quotes, pool) {
+    if (pool === "QPL") return advicePlaceOptions(race, rows, quotes);
+    if (pool === "WIN" || pool === "PLA") return adviceSingleOptions(rows, quotes, pool);
+    const definition = ADVICE_POOLS.find(([code]) => code === pool);
+    return adviceComboOption(rows, quotes, pool, definition[2], definition[3]);
+  }
+  function renderBettingAdvice(race, rows) {
+    const quotes = latestMarketQuotes(race);
+    const bankroll = adviceBankrollValue() ?? 100;
+    const percents = adviceSplitPercents();
+    const plans = ADVICE_POOLS.map(([code], index) => ({ code, percent: percents[index], options: advicePoolOptions(race, rows, quotes, code).filter((option) => option.gap == null || option.gap >= 3) }));
+    const customTotal = percents.reduce((sum, value) => sum + value, 0);
+    const customValid = state.adviceSplit !== "custom" || customTotal === 100;
+    const appliedPercents = customValid ? percents : ADVICE_POOLS.map(([code]) => state.adviceCustomPercent[code]);
+    plans.forEach((plan, index) => { plan.percent = appliedPercents[index]; });
+    const eligible = plans.filter((plan) => plan.options.length);
+    const eligiblePercent = eligible.reduce((sum, plan) => sum + plan.percent, 0);
+    const poolAmounts = new Map(allocateIntegerWeights(eligible, eligible.map((plan) => plan.percent), eligiblePercent > 0 ? bankroll : 0).map(({ item, stake }) => [item.code, stake]));
+    plans.forEach((plan) => { plan.amount = poolAmounts.get(plan.code) || 0; });
+    const active = plans.find((plan) => plan.code === state.advicePool) || plans[0];
+    const optionAmounts = new Map(allocateIntegerWeights(active.options, active.options.map((option) => option.score), active.amount).map(({ item, stake }) => [item, stake]));
+    const allocated = plans.reduce((sum, plan) => sum + plan.amount, 0);
+    const input = `<label class="advice-bankroll" for="advice-bankroll">總投注額 HK$<input id="advice-bankroll" type="number" inputmode="numeric" min="10" max="100000" step="1" value="${bankroll}"></label>`;
+    const split = `<label class="advice-bankroll" for="advice-split">分配方式<select id="advice-split">${[["equal", "平均分配"], ["weighted", "獨贏位置偏重"], ["custom", "自訂百分比"]].map(([value, label]) => `<option value="${value}" ${state.adviceSplit === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>`;
+    const custom = state.adviceSplit === "custom" ? `<div class="advice-custom">${ADVICE_POOLS.map(([code, label]) => `<label>${label}<input id="advice-percent-${code}" class="advice-percent" data-pool="${code}" type="number" min="0" max="100" step="1" value="${state.adviceCustomDraft[code]}"></label>`).join("")}</div>${customValid ? "" : `<p class="advice-warning">百分比合計必須為 100</p>`}` : "";
+    const tabs = `<div class="advice-tabs">${plans.map((plan) => `<button type="button" id="advice-tab-${plan.code}" class="advice-tab ${plan.code === active.code ? "active" : ""}" data-advice-pool="${plan.code}">${ADVICE_POOLS.find(([code]) => code === plan.code)[1]} HK$${plan.amount}</button>`).join("")}</div>`;
+    const groups = active.code === "WIN" || active.code === "PLA"
+      ? [["研究領先", active.options.filter((option) => option.gap >= 3)], ["市場領先", active.options.filter((option) => option.gap <= -3)]]
+      : [[orderedLabel(active), active.options]];
+    const optionDetail = (option) => {
+      if (!option.profiles) return `${option.horses.map((item) => `研究 #${item.rank}`).join(" · ")}${option.marketRank ? ` · ${active.code === "PLA" ? "位置" : "獨贏"} #${option.marketRank}` : ""} · 研究分數 ${esc(option.score.toFixed(1))}`;
+      return option.profiles.map((profile) => `${profile.item.entry.no} ${profile.conditional ? "條件樣本" : "全部歷史"} ${profile.top3}/${profile.sample}`).join(" · ");
+    };
+    const body = active.options.length ? groups.filter(([, options]) => options.length).map(([title, options]) => `<div class="advice-group"><strong>${esc(title)}</strong>${options.map((option) => `<p><b>${option.horses.map((item) => `${item.entry.no} ${esc(item.entry.name)}`).join(option.ordered ? " → " : " + ")}</b><span>${optionDetail(option)} · ${option.quote == null ? "未提供" : esc(Number(option.quote).toFixed(2))} · HK$${optionAmounts.get(option)}</span></p>`).join("")}</div>`).join("") : `<p>暫未能比較</p>`;
+    return `<section class="advice-card"><h4>投注建議</h4>${input}${split}${custom}${tabs}<p>全部彩池可見注額合計 HK$${allocated}</p>${body}</section>`;
+  }
+  function orderedLabel(plan) {
+    return plan.code === "FCT" || plan.code === "TCE" ? "研究名次順序" : "研究排名組合";
+  }
+  function renderRace(race) {
+    const analysis = analyze(race);
+    const routeSelection = (route().params.get("entries") || "").split(",").filter(Boolean);
+    const validIds = new Set(race.entries.map((entry) => eid(race, entry)));
+    const selection = (state.compare.get(race.no) || routeSelection).filter((id) => validIds.has(id)).slice(0, 4);
+    state.compare.set(race.no, selection);
+    const sort = route().params.get("sort") || "score";
+    let rows = [...analysis.allResults];
+    const sortFns = {
+      rating: (a, b) => (engine.fact(b.entry, "rating") ?? -Infinity) - (engine.fact(a.entry, "rating") ?? -Infinity),
+      draw: (a, b) => (engine.fact(a.entry, "draw") ?? Infinity) - (engine.fact(b.entry, "draw") ?? Infinity),
+      weight: (a, b) => (engine.fact(b.entry, "weight") ?? -Infinity) - (engine.fact(a.entry, "weight") ?? -Infinity),
+      no: (a, b) => (engine.fact(a.entry, "no") ?? Infinity) - (engine.fact(b.entry, "no") ?? Infinity),
+      recent: (a, b) => (b.features.recentForm.value ?? -Infinity) - (a.features.recentForm.value ?? -Infinity),
+    };
+    if (sortFns[sort]) rows.sort(sortFns[sort]);
+    const displayRows = state.raceWetOnly
+      ? rows.filter((item) => (wetSummaryForEntry(race, item.entry)?.totalSample || 0) > 0)
+      : rows;
+    const raceQuotes = latestMarketQuotes(race);
+    const flexibleColumns = [
+      ["draw", rows.map((item) => Number(engine.fact(item.entry, "draw")))],
+      ["weight", rows.map((item) => Number(engine.fact(item.entry, "weight")))],
+      ["rating", rows.map((item) => Number(engine.fact(item.entry, "rating")))],
+      ["win", rows.map((item) => Number(raceQuotes[`WIN:${item.entry.no}`]?.quote?.value?.value))],
+      ["place", rows.map((item) => Number(raceQuotes[`PLA:${item.entry.no}`]?.quote?.value?.value))],
+      ["weighting", rows.map((item) => Number(item.observedWeight))],
+    ].map(([key, values]) => ({ key, spread: numericSpread(values) }));
+    const rankedColumns = rankBySpread(flexibleColumns);
+    const bestSpread = rankedColumns.find((item) => item.spread != null)?.spread;
+    const priorityColumns = new Set(rankedColumns.filter((item) => item.spread != null && item.spread === bestSpread).map((item) => item.key));
+    const infoItems = [["場地", venueLabel(race.venue) || venue], ["跑道", `${surfaceLabel(race.surface) || "—"} ${race.course || ""}`], ["途程", `${race.distance} 米`], ["班次", race.className || "—"], ["開跑", race.time || "—"], ["正選", `${race.entries.length} 匹`], ["可分析", `${analysis.results.length} 匹`], ["評分範圍", race.ratingBand == null ? "未提供" : String(race.ratingBand)], ["場地狀況", "未提供"]];
+    const twgRaceSummary = signals?.summarizeRaceTrackworkGear ? signals.summarizeRaceTrackworkGear(meetingDate, race.no) : null;
+    const renderTwgAuditBar = () => {
+      if (!twgRaceSummary) return "";
+      const pill = (item, tone) => `<span class="sig-badge ${tone}" title="${esc(item.title)}">#${esc(item.no)} ${esc(item.name)} · ${esc(item.text)}</span>`;
+      const allPills = [
+        ...twgRaceSummary.greens.map((x) => pill(x, "green")),
+        ...twgRaceSummary.reds.map((x) => pill(x, "rose")),
+        ...twgRaceSummary.ambers.map((x) => pill(x, "amber")),
+      ];
+      return `<div class="twg-audit-bar" role="region" aria-label="晨操與裝備賽前紅綠燈摘要"><div class="twg-audit-head"><strong>晨操 × 裝備賽前紅綠燈（裝備 ${twgRaceSummary.gearKnown}/${twgRaceSummary.total} · 晨操 ${twgRaceSummary.twKnown}/${twgRaceSummary.total}）</strong><small>僅作賽前輔助質檢，不修改正式模型排名與 Kelly 計算</small></div><div class="twg-audit-groups">${allPills.length ? allPills.join("") : '<span class="twg-audit-empty">本場無觸發紅綠燈之異動配備或前 20% 快操末段；可展開各駒「上場摘要」檢視完整晨操與配備明細。</span>'}</div></div>`;
+    };
+    const rainWarningBanner = (() => {
+      const snap = weatherForRace(race);
+      if (!snap) return "";
+      const prov = String(snap.provider || "");
+      const rainMm = snap.precipitationMm?.value;
+      const tempC = snap.temperatureC?.value;
+      const humPct = snap.humidityPct?.value;
+      const sc = snap.scenario?.value || "unknown";
+      const isAlert = /暴雨|雷暴|風球/.test(prov) || sc === "wet" || (Number.isFinite(rainMm) && rainMm >= 5);
+      if (!isAlert) return "";
+      const bits = [
+        prov || "即時天氣警示",
+        Number.isFinite(rainMm) ? `實測雨量 ${rainMm} mm` : null,
+        Number.isFinite(tempC) ? `${tempC}°C` : null,
+        Number.isFinite(humPct) ? `濕度 ${humPct}%` : null,
+        snap.officialGoing?.value ? `官方掛牌 ${snap.officialGoing.value}` : "草地極可能轉黏／軟",
+        `情境：${sc === "wet" ? "濕地" : sc}`,
+      ].filter(Boolean);
+      return `<div class="rain-alert-banner" role="alert"><strong>🌧 ${esc(bits[0])}</strong><span>${esc(bits.slice(1).join(" · "))} — 13季沙田濕地統計：內檔 1–4 檔與前置 1–3 位明顯佔優，請配合「只看落雨經驗」篩選。</span></div>`;
+    })();
+    return `<a class="back-link" href="#${home}">← 返回賽日總覽</a>
+      ${heading(`RACE ${String(race.no).padStart(2, "0")} · INDEX ${race.index}`, race.name, `${race.time} · ${race.className}${race.ratingBand == null ? "" : ` · 評分 ${race.ratingBand}`}`)}
+      ${rainWarningBanner}
+      <nav class="race-tabs" aria-label="場次">${data.races.map((r) => `<a href="#${racePath(r)}" ${r.no === race.no ? 'aria-current="page"' : ""}>第 ${r.no} 場</a>`).join("")}</nav>
+      <div class="context-bar">
+        <div class="context-pills">
+          <span class="tag">${esc(venueLabel(race.venue) || venue)}</span>
+          <span class="tag">${esc(`${surfaceLabel(race.surface) || "—"} ${race.course || ""}`.trim())}</span>
+          <span class="tag">${esc(`${race.distance} 米`)}</span>
+          <span class="tag muted">正選 ${race.entries.length} 匹 · 可分析 ${analysis.results.length} 匹</span>
+        </div>
+        <button type="button" class="ghost-btn context-toggle" data-action="toggle-race-info" aria-expanded="${state.raceInfoExpanded ? "true" : "false"}">${state.raceInfoExpanded ? "收合賽事資訊" : "展開賽事資訊"}</button>
+      </div>
+      ${state.raceInfoExpanded ? `<div class="context-strip">${infoItems.map(([k, v]) => `<div class="context-item"><span>${k}</span><strong>${esc(v)}</strong></div>`).join("")}</div>` : ""}
+      <div class="workspace"><section class="panel race-table-panel ${state.raceColumnsExpanded ? "columns-expanded" : ""}">
+        <div class="panel-head"><div><h3>出賽表</h3><p class="panel-note">近績由新至舊；勾選 2–4 匹並列比較 · 雙層列顯示研究訊號、晨操與裝備紅綠燈</p></div><div class="race-controls"><button type="button" class="ghost-btn context-toggle" data-action="toggle-badge-legend" aria-expanded="${state.badgeLegendOpen ? "true" : "false"}">呢啲 badge 代表咩？</button><label class="wet-check"><input type="checkbox" id="race-wet-only" ${state.raceWetOnly ? "checked" : ""}> 只看落雨經驗</label><label class="sort-label">排序<select class="select" id="sort-select">${[["score", "研究訊號"], ["no", "馬號"], ["rating", "評分"], ["draw", "檔位"], ["weight", "負磅"], ["recent", "近績分數"]].map(([v, t]) => `<option value="${v}" ${sort === v ? "selected" : ""}>${t}</option>`).join("")}</select></label></div></div>
+        ${state.badgeLegendOpen ? `<div class="badge-legend"><span class="sig-badge green">研究 ≥70 / 減磅 / 落飛 ≥20% / 🟢 ≥1400首眼罩 / 快操Q5 / 新配備已試</span><span class="sig-badge amber">研究 40–69.9 / 客串騎師 / 🟡 短途首眼罩</span><span class="sig-badge rose">▲加磅 / 🔴 新配備未試（4.14% 勝率警示）/ 首半掩面箍</span><span class="sig-badge brown">落飛 ≥50%</span><span class="sig-badge blue">首距 / 🌧 濕地佳績</span><span class="sig-badge muted">資料不足 / 騎師親試（賠率已消化）</span></div>` : ""}
+        ${renderTwgAuditBar()}
+        <div class="table-wrap" tabindex="0" aria-label="可橫向捲動的出賽表"><table class="runner-table"><caption class="sr-only">第 ${race.no} 場出賽及研究分數</caption><thead><tr>${[["select", "比較"], ["horse", "馬號／馬名"], ["draw", "檔"], ["weight", "負磅"], ["rating", "評分"], ["form", "近績（新→舊）"], ["win", "獨贏"], ["place", "位置"], ["score", "研究分數"], ["weighting", "觀測權重"]].map(([key, label], index) => `<th scope="col" data-column="${key}"${priorityColumns.has(key) ? " data-priority-column=\"true\"" : ""}${index < 2 ? ` class="sticky-col sticky-${index + 1}"` : ""}>${label}</th>`).join("")}</tr></thead><tbody>
+        ${displayRows.map((item) => {
+          const e = item.entry;
+          const rowId = eid(race, e);
+          const no = engine.fact(e, "no"), name = engine.fact(e, "name"), draw = engine.fact(e, "draw"), weight = engine.fact(e, "weight"), rating = engine.fact(e, "rating"), form = engine.fact(e, "form");
+          const wetSummary = wetSummaryForEntry(race, e);
+          const wetBadge = wetBadgeText(wetSummary);
+          const quotes = marketQuoteSeries(race);
+          const winSeries = quotes[`WIN:${no}`] || [];
+          const quoteCell = (pool) => {
+            const series = quotes[`${pool}:${no}`] || [];
+            const current = series.at(-1);
+            const previous = [...series].reverse().find((snapshot) => Date.parse(snapshot.asOf) < Date.parse(current?.asOf || ""));
+            const value = current?.quote?.value?.value;
+            const previousValue = previous?.quote?.value?.value;
+            if (!Number.isFinite(value)) return `<span class="odds-quote"><strong>未提供</strong></span>`;
+            if (!Number.isFinite(previousValue) || !(previousValue > 0)) return `<span class="odds-quote"><strong>${Number(value).toFixed(2)}</strong><small>待比較</small></span>`;
+            const drop = (previousValue - value) / previousValue;
+            const lamp = drop >= 0.5 ? "啡燈" : drop >= 0.2 ? "綠燈" : "";
+            const stateClass = lamp === "啡燈" ? "brown" : lamp === "綠燈" ? "green" : "";
+            const movement = lamp
+              ? `<em class="odds-lamp ${stateClass}" title="較前一快照下跌 ${(drop * 100).toFixed(1)}%"><i></i>${lamp}</em>`
+              : `<small>前值 ${Number(previousValue).toFixed(2)} · 跌 ${(drop * 100).toFixed(1)}%</small>`;
+            return `<span class="odds-quote ${stateClass}"><strong>${Number(value).toFixed(2)}</strong>${movement}</span>`;
+          };
+          const trackworkGear = signals?.getTrackworkGearSignal ? signals.getTrackworkGearSignal(meetingDate, race.no, no) : null;
+          const badges = signals ? signals.computeRunnerBadges(race, item, { wetSummary, winSeries, trackworkGear }) : [];
+          const isDrawerOpen = state.expandedRunners.has(rowId);
+          const lastStart = isDrawerOpen && signals ? signals.buildLastStartSummary(e) : null;
+          const twgDrawerHtml = isDrawerOpen && trackworkGear ? (() => {
+            const gearLabel = trackworkGear.gearKnown ? (trackworkGear.gearRaw || "無配備") : "未提供";
+            const newTag = trackworkGear.gearNewTokens?.length ? `（新增 ${trackworkGear.gearNewTokens.join("/")} · ${trackworkGear.gearRehearsedInTw21d ? "晨操已試戴" : "晨操未試戴"}）` : "";
+            const remTag = trackworkGear.gearRemovedTokens?.length ? `（除 ${trackworkGear.gearRemovedTokens.join("/")}）` : "";
+            const gallopLabel = trackworkGear.twKnown
+              ? `近14日快操 ${trackworkGear.gallopCount14d} 課${trackworkGear.daysSinceLastGallop != null ? `（距今 ${trackworkGear.daysSinceLastGallop} 日）` : ""}`
+              : "無晨操快取";
+            const fastLabel = trackworkGear.fastestLast400Sec != null
+              ? `${trackworkGear.fastestLast400Sec.toFixed(1)}秒（${trackworkGear.fastestLast400Meta || ""} · z=${trackworkGear.last400FastestZ >= 0 ? "+" : ""}${trackworkGear.last400FastestZ.toFixed(2)}${trackworkGear.isFast400Top20 ? " · Q5前20%" : ""}）`
+              : "—";
+            const trialLabel = trackworkGear.latestTrial
+              ? `${trackworkGear.latestTrial.date} ${trackworkGear.latestTrial.loc}${trackworkGear.latestTrial.surf} ${trackworkGear.latestTrial.dist || ""}米 ${trackworkGear.latestTrial.sec ? `${trackworkGear.latestTrial.sec}秒` : ""}`
+              : "28日內無試閘";
+            return `<div class="inline-drawer-twg"><span><strong>配備：</strong>${esc(gearLabel)}${esc(newTag)}${esc(remTag)}</span><span><strong>晨操：</strong>${esc(gallopLabel)}</span><span><strong>21日最快末段400m：</strong>${esc(fastLabel)}</span><span><strong>試閘：</strong>${esc(trialLabel)}</span><span><strong>騎師親試：</strong>${trackworkGear.raceJockeyGalloped14d ? "是（賠率多已反映）" : "否"}</span></div>`;
+          })() : "";
+          const jName = engine.fact(e, "jockey");
+          const tName = engine.fact(e, "trainer");
+          const ownerName = engine.fact(e, "owner");
+          const groupInfo = sameDayGroups();
+          const ownerRunners = ownerName ? (groupInfo.owners.get(ownerName) || []) : [];
+          const trainerRunners = tName ? (groupInfo.trainers.get(tName) || []) : [];
+          const groupBtn = ownerRunners.length >= 2
+            ? `<button type="button" class="sig-action-btn" data-action="owner-modal" data-name="${esc(ownerName)}">🔍 同主 ${ownerRunners.length} 匹</button>`
+            : trainerRunners.length >= 2
+            ? `<button type="button" class="sig-action-btn" data-action="stable-modal" data-name="${esc(tName)}">🔍 同倉 ${trainerRunners.length} 匹</button>`
+            : "";
+          const trialCount = Array.isArray(e.sameDistanceTrialWins) ? e.sameDistanceTrialWins.length : 0;
+          const trialBtn = `<button type="button" class="sig-action-btn" data-action="trial-modal" data-race="${race.no}" data-horse="${no}">試閘${trialCount ? ` ${trialCount}` : ""}</button>`;
+          const mainRow = `<tr class="runner-row-main ${badges.length ? "has-subrow" : ""}"><td class="sticky-col sticky-1" data-column="select"><input type="checkbox" class="compare-check" data-id="${esc(rowId)}" aria-label="比較 ${esc(name)}" ${selection.includes(rowId) ? "checked" : ""}></td><td class="sticky-col sticky-2" data-column="horse"><button class="horse-link" data-action="horse" data-race="${race.no}" data-horse="${no}"><span class="horse-no">${esc(no)}</span> ${esc(name)}</button><span class="table-secondary"><button type="button" class="person-link" data-action="person" data-role="jockey" data-name="${esc(jName)}">${esc(jName)}</button> · <button type="button" class="person-link" data-action="person" data-role="trainer" data-name="${esc(tName)}">${esc(tName)}</button>${wetBadge ? ` · <em class="wet-tag">${esc(wetBadge)}</em>` : ""}</span></td><td data-column="draw">${esc(draw)}</td><td data-column="weight">${esc(weight)}</td><td data-column="rating">${esc(rating)}</td><td class="form" data-column="form">${esc(form)}</td><td class="odds-cell" data-column="win">${quoteCell("WIN")}</td><td class="odds-cell" data-column="place">${quoteCell("PLA")}</td><td class="score-cell" data-column="score">${scoreText(item.score)}<span class="table-secondary">${item.rank ? `場內 #${item.rank}` : "資料不足"}${item.features.connections.visitingJockey ? " · 客串騎師" : ""}</span></td><td data-column="weighting"><span class="data-chip ${item.confidence !== "高" ? "warn" : ""}">${scoreText(item.observedWeight)}%</span></td></tr>`;
+          const recStyle = manualRunningStyles[rowId];
+          const currentStyle = (typeof recStyle === "string" ? recStyle : recStyle?.value) || (e.features?.runningStyle?.status === "manual_verified" ? e.features.runningStyle.value : "");
+          const styleSelect = `<select class="style-select" data-id="${esc(rowId)}" aria-label="${esc(name)} 跑法覆核">${[["", "跑法：未覆核"], ["front", "領放"], ["prominent", "前置"], ["midfield", "居中"], ["closer", "後上"]].map(([v, t]) => `<option value="${v}" ${currentStyle === v ? "selected" : ""}>${t}</option>`).join("")}</select>`;
+          const subRow = `<tr class="runner-row-sub"><td colspan="10"><div class="badge-subrow">${badges.map((b) => `<span class="sig-badge ${esc(b.tone)}" title="${esc(b.title)}">${esc(b.text)}</span>`).join("")}${groupBtn}${trialBtn}${styleSelect}<button type="button" class="drawer-toggle-btn" data-action="toggle-runner-drawer" data-id="${esc(rowId)}" aria-expanded="${isDrawerOpen ? "true" : "false"}">${isDrawerOpen ? "收合上場 ▲" : "上場摘要 ▼"}</button></div></td></tr>`;
+          const drawerRow = isDrawerOpen ? `<tr class="inline-drawer-row"><td colspan="10"><div class="inline-drawer-box">${twgDrawerHtml}${lastStart ? `<div class="inline-drawer-meta"><span><strong>上場：</strong>${esc(lastStart.date)} ${esc(venueLabel(lastStart.venue))} ${esc(lastStart.distanceM ? `${lastStart.distanceM}米` : "")}</span><span><strong>名次：</strong>${esc(lastStart.placing ?? "—")}/${esc(lastStart.fieldSize ?? "—")}</span><span><strong>負磅：</strong>${esc(lastStart.carriedWeightLb ?? "—")} 磅 · 檔位 ${esc(lastStart.draw ?? "—")}</span><span><strong>場地：</strong>${esc(lastStart.going)} · 時間 ${esc(lastStart.finishTime)} · 末段 ${esc(lastStart.sectionalTime)}</span></div>${lastStart.rawText ? `<div class="inline-drawer-raw">${esc(lastStart.rawText)}</div>` : ""}` : `<span>尚無上場近績紀錄。</span>`}</div></td></tr>` : "";
+          return mainRow + subRow + drawerRow;
+        }).join("") || '<tr><td colspan="10">本場沒有符合篩選條件的濕地經驗馬匹。</td></tr>'}</tbody></table></div>
+        <div class="panel-foot"><span id="compare-count">已選 ${selection.length}／4 匹</span><button class="ghost-btn column-toggle" id="column-toggle" type="button" data-action="toggle-columns" aria-expanded="${state.raceColumnsExpanded ? "true" : "false"}">${state.raceColumnsExpanded ? "收回其餘欄位" : "顯示其餘欄位"}</button><button class="primary-btn" id="compare-button" data-action="compare" ${selection.length < 2 ? "disabled" : ""}>並列比較 →</button></div>
+      </section>      <aside class="panel analysis-panel"><div class="panel-head"><h3>訊號解讀</h3><span class="tag">${analysis.modelVersion}</span></div><div class="analysis-body">
+        ${renderBettingAdvice(race, rows)}
+        <label for="scenario-select" class="toolbar-label">步速情境</label><select class="select scenario-select" id="scenario-select">${[["normal", "基準／平均步速"], ["fast", "前置步速偏快"], ["slow", "步速偏慢"]].map(([v, t]) => `<option value="${v}" ${scenario() === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+        <div class="analysis-rank">${analysis.results.slice(0, 5).map((item) => `<div class="analysis-row"><span class="number">${item.rank}</span><div class="label"><strong>${esc(item.entry.name)}</strong><span>第 ${item.percentile} 百分位 · 資料完整度${item.confidence}</span><div class="bar"><i style="width:${item.score}%"></i></div></div><span class="analysis-score">${scoreText(item.score)}</span></div>`).join("")}</div>
+        ${renderProbabilityComparison(race, analysis)}
+        ${analysis.warnings.map((w) => `<div class="notice">${esc(w)}</div>`).join("")}
+        <div class="notice">主分析使用已驗證的 65% 市場、35% 研究混合；市場缺失時維持研究分數。分段時間、受阻紀錄及濕地表現經重跑回測後未達採用門檻，未納入正式模型。</div>
+        ${renderIhorseReference(race)}
+        ${renderOfficialTurf(race)}
+        ${renderMeetingContext(race)}
+        ${weightControls()}${renderWeatherContext(race, analysis)}<div class="explain"><strong>資料完整度不是預測準確度</strong><br>「高／中／低」只反映觀測權重；排名仍未經歷史驗證。缺值不補零，至少兩個維度及 40% 權重才顯示分數。</div>
+
+        <button class="ghost-btn full-width" data-action="export-analysis">匯出本場研究 JSON</button>
+        <button class="ghost-btn full-width" style="margin-top:8px" data-action="export-running-styles">匯出人工跑法覆核包 JSON（${Object.keys(manualRunningStyles).length} 匹）</button>
+        ${storageRestricted ? `<div class="notice">本瀏覽器限制離線本地儲存，跑法覆核僅暫存本次分頁；離線前請務必點擊上方「匯出人工跑法覆核包 JSON」。</div>` : ""}
+      </div></aside></div>
+      ${renderWeightedBlend(race, analysis)}
+      ${renderSevenDimBreakdown(race, analysis)}
+      ${renderMultiPoolAndKellyPanel(race, analysis)}
+      ${renderSheet(race, analysis)}
+      <p class="footnote">來源：官方馬簿 PDF 第 ${esc(race.page)} 頁及統計頁；文字層已核對，未作整份獨立人工視覺覆核。基準資料不含賽果。</p>`;
+  }
+  function minMax100(values) {
+    const finite = values.filter(Number.isFinite);
+    const low = Math.min(...finite), high = Math.max(...finite);
+    return values.map((value) => !Number.isFinite(value) ? null : high === low ? 50 : (value - low) / (high - low) * 100);
+  }
+  function renderWeightedBlend(race, analysis) {
+    const reference = window.IHORSE_PUBLIC_REFERENCE;
+    const raceReference = reference?.meetingDate === meetingDate ? reference.races?.find((item) => item.raceNo === race.no) : null;
+    if (!raceReference) return "";
+    const byBrand = new Map(raceReference.runners.map((runner) => [runner.brandNumber, runner]));
+    const matched = analysis.allResults.flatMap((item) => {
+      const runner = byBrand.get(item.entry.code);
+      return runner && Number.isFinite(item.score) ? [{ item, runner }] : [];
+    });
+    if (matched.length < 2) return "";
+    const localScaled = minMax100(matched.map((row) => row.item.score));
+    const ihorseScaled = minMax100(matched.map((row) => row.runner.thirdParty.ihIndex));
+    const rows = matched.map((row, index) => ({ ...row, localScaled: localScaled[index], ihorseScaled: ihorseScaled[index], blend: (localScaled[index] + ihorseScaled[index]) / 2 }))
+      .sort((a, b) => b.blend - a.blend || a.item.entry.no - b.item.entry.no);
+    return `<section class="panel"><div class="panel-head"><div><h3>五五加權對照</h3><p class="panel-note">研究分數同 IH 指數先按本場最低至最高轉成 0–100，再各佔 50%。這是獨立對照，不改變研究排名。</p></div><span class="tag">50/50</span></div><div class="table-wrap"><table><caption class="sr-only">研究分數與 iHorse 五五加權</caption><thead><tr><th>加權序</th><th>馬匹</th><th>研究分數</th><th>場內研究</th><th>IH 指數</th><th>場內 IH</th><th>五五加權</th></tr></thead><tbody>${rows.map((row, index) => `<tr><td>${index + 1}</td><td>${esc(row.item.entry.no)} ${esc(row.item.entry.name)}</td><td>${scoreText(row.item.score)}</td><td>${scoreText(row.localScaled)}</td><td>${esc(row.runner.thirdParty.ihIndex.toFixed(1))}</td><td>${scoreText(row.ihorseScaled)}</td><td>${scoreText(row.blend)}</td></tr>`).join("")}</tbody></table></div></section>`;
+  }
+  function renderIhorseReference(race) {
+    const reference = window.IHORSE_PUBLIC_REFERENCE;
+    const raceReference = reference?.meetingDate === meetingDate
+      ? reference.races?.find((item) => item.raceNo === race.no) : null;
+    if (!raceReference) return "";
+    const rows = [...raceReference.runners].sort((a, b) => b.thirdParty.ihIndex - a.thirdParty.ihIndex);
+    return `<section class="panel"><div class="panel-head"><div><h3>iHorse 公開頁對照</h3><p class="panel-note">第三方模型值，只供對照；不是官方資料，亦不會改變研究分數。</p></div><span class="tag">reference only</span></div><div class="table-wrap"><table><caption class="sr-only">iHorse 公開頁對照</caption><thead><tr><th>馬號</th><th>馬名</th><th>IH 指數</th><th>頁面顯示值</th><th>上仗獨贏落飛</th></tr></thead><tbody>${rows.map((runner) => `<tr><td>${esc(runner.horseNo)}</td><td>${esc(runner.name)}</td><td>${esc(runner.thirdParty.ihIndex.toFixed(1))}</td><td>${esc(runner.thirdParty.displayedWinProbability)}</td><td>${esc(runner.lastRace.win.changePct)}%</td></tr>`).join("")}</tbody></table></div></section>`;
+  }
+  let probabilitySeries = function probabilitySeries(race, analysis) {
+    const research = engine.analyzeV2 ? engine.analyzeV2(race, {
+      scenario: scenario(), asOf: data.source.capturedAt, useMarketBlend: false,
+    }) : null;
+    if (research?.calibrationStatus !== "validated") return { status: "unavailable" };
+    const quotes = latestMarketQuotes(race);
+    const odds = {};
+    for (const item of analysis.allResults) {
+      const no = engine.fact(item.entry, "no");
+      const quote = quotes[`WIN:${no}`]?.quote?.value?.value;
+      if (Number.isFinite(quote)) odds[String(no)] = quote;
+    }
+    const complete = Object.keys(odds).length === analysis.allResults.length;
+    const devig = complete ? window.MarketHeatEngine?.devigWinPower(odds) : null;
+    const marketReady = devig?.status === "available" && Object.keys(devig.probs).length === analysis.allResults.length;
+    const alpha = Number(window.MODEL_CALIBRATION_V2?.models?.["ranking-v2-logit"]?.marketBlend?.alpha);
+    const blend = marketReady && alpha > 0 ? window.MarketHeatEngine.blendLogOdds(
+      Object.fromEntries(Object.entries(research.probabilities).map(([no, row]) => [no, row.pWin])),
+      devig.probs, alpha, 1,
+    ) : null;
+    const rows = analysis.allResults.map((item) => {
+      const no = String(engine.fact(item.entry, "no"));
+      return {
+        no, name: engine.fact(item.entry, "name"),
+        research: research.probabilities[no]?.pWin,
+        market: marketReady ? devig.probs[no] : null,
+        blend: blend ? blend[no] : null,
+      };
+    }).filter((row) => Number.isFinite(row.research));
+    return { status: rows.length ? "available" : "unavailable", marketReady, rows };
+  }
+  function renderProbabilityComparison(race, analysis) {
+    const series = probabilitySeries(race, analysis);
+    if (series.status !== "available") return `<section class="probability-chart"><h4>機率對照</h4><p>不足以繪圖</p></section>`;
+    const scale = (key) => Math.max(...series.rows.map((row) => row[key]).filter(Number.isFinite), 0);
+    const scales = { research: scale("research"), market: scale("market"), blend: scale("blend") };
+    const tracks = [
+      ["research", "研究"],
+      ...(series.marketReady ? [["market", "市場"], ["blend", "65/35"]] : []),
+    ];
+    const percent = (value) => `${(value * 100).toFixed(1)}%`;
+    const legend = state.probabilityLegendOpen ? `<div class="probability-legend"><span><i class="research"></i>研究機率</span>${series.marketReady ? "<span><i class=\"market\"></i>去水獨贏</span><span><i class=\"blend\"></i>65/35 混合</span>" : ""}<small>每條按該組最高值縮放，文字是實際百分比。</small></div>` : "";
+    return `<section class="probability-chart"><div class="probability-head"><h4>機率對照</h4><button type="button" data-action="toggle-probability-legend" aria-expanded="${state.probabilityLegendOpen ? "true" : "false"}">${state.probabilityLegendOpen ? "收合圖例" : "顯示圖例"}</button></div>${legend}${series.marketReady ? "" : "<p>市場未齊</p>"}
+      ${series.rows.map((row) => `<div class="probability-row"><strong>${esc(row.no)} ${esc(row.name)}</strong>${tracks.map(([key, label]) => `<span class="probability-track"><b>${label}</b><i class="${key}" style="width:${scales[key] > 0 ? row[key] / scales[key] * 100 : 0}%"></i><em>${percent(row[key])}</em></span>`).join("")}</div>`).join("")}</section>`;
+  }
+  function rankingHits(probabilities, winnerNos) {
+    const ranked = Object.entries(probabilities)
+      .filter(([, value]) => Number.isFinite(value))
+      .sort((a, b) => b[1] - a[1] || Number(a[0]) - Number(b[0]))
+      .map(([no]) => Number(no));
+    if (!ranked.length) return null;
+    return {
+      top1: winnerNos.has(ranked[0]),
+      top3: ranked.slice(0, 3).some((no) => winnerNos.has(no)),
+    };
+  }
+  function reviewComparisonForTest(races) {
+    const totals = { research: { top1: 0, top3: 0 }, market: { top1: 0, top3: 0 }, blend: { top1: 0, top3: 0 } };
+    const complete = races.filter((race) => race.complete !== false);
+    for (const race of complete) for (const key of Object.keys(totals)) {
+      totals[key].top1 += race.hits[key].top1 ? 1 : 0;
+      totals[key].top3 += race.hits[key].top3 ? 1 : 0;
+    }
+    const score = (key) => totals[key].top3 * 1000 + totals[key].top1;
+    return { status: complete.length < 2 ? "insufficient" : "available", selected: ["blend", "market", "research"].sort((a, b) => score(b) - score(a))[0], points: complete, totals };
+  }
+  function savedReviewTrend(records) {
+    const totals = { research: { top1: 0, top3: 0 }, market: { top1: 0, top3: 0 }, blend: { top1: 0, top3: 0 } };
+    const races = data.races.flatMap((race) => {
+      const result = records.get(race.no)?.resultSnapshot;
+      const winners = (result?.placings || []).filter((row) => row.position === 1);
+      const ranked = analyze(race);
+      const research = Object.fromEntries(ranked.results.map((item) => [item.entry.no, 1 / item.rank]));
+      const series = probabilitySeries(race, ranked);
+      if (!["final", "dead_heat"].includes(result?.status) || !winners.length || !series.marketReady) return [];
+      const winnerNos = new Set(winners.map((row) => Number(row.horseNo)));
+      const hits = {
+        research: rankingHits(research, winnerNos),
+        market: rankingHits(Object.fromEntries(series.rows.map((row) => [row.no, row.market])), winnerNos),
+        blend: rankingHits(Object.fromEntries(series.rows.map((row) => [row.no, row.blend])), winnerNos),
+      };
+      if (Object.values(hits).some((row) => !row)) return [];
+      for (const key of Object.keys(totals)) {
+        totals[key].top1 += hits[key].top1 ? 1 : 0;
+        totals[key].top3 += hits[key].top3 ? 1 : 0;
+      }
+      return [{ raceNo: race.no, hits }];
+    });
+    if (races.length < 2) return { status: "insufficient" };
+    const score = (key) => totals[key].top3 * 1000 + totals[key].top1;
+    const selected = ["blend", "market", "research"].sort((a, b) => score(b) - score(a))[0];
+    let top1 = 0, top3 = 0;
+    const points = races.map((race, index) => {
+      top1 += race.hits[selected].top1 ? 1 : 0;
+      top3 += race.hits[selected].top3 ? 1 : 0;
+      return { ...race, count: index + 1, top1Rate: top1 / (index + 1), top3Rate: top3 / (index + 1) };
+    });
+    return { status: "available", points, selected, totals, labels: { research: "研究", market: "純市場", blend: "65/35" } };
+  }
+  function renderReviewTrend(records) {
+    const trend = savedReviewTrend(records);
+    if (trend.status !== "available") return `<section class="panel"><div class="panel-head"><h3>本賽日逐場累計</h3></div><div class="analysis-body"><p>不足以繪圖</p></div></section>`;
+    const x = (index) => trend.points.length === 1 ? 160 : 16 + index * (288 / (trend.points.length - 1));
+    const y = (rate) => 92 - rate * 76;
+    const line = (key) => trend.points.map((point, index) => `${x(index).toFixed(1)},${y(point[key]).toFixed(1)}`).join(" ");
+    const mark = (value) => value ? "命中" : "未中";
+    const table = trend.points.map((point) => `<tr><td>第 ${point.raceNo} 場</td><td>${mark(point.hits.research.top3)}</td><td>${mark(point.hits.market.top3)}</td><td>${mark(point.hits.blend.top3)}</td><td>${trend.labels[trend.selected]}</td><td>${mark(point.hits[trend.selected].top1)}</td><td>${(point.top1Rate * 100).toFixed(1)}%</td><td>${mark(point.hits[trend.selected].top3)}</td><td>${(point.top3Rate * 100).toFixed(1)}%</td></tr>`).join("");
+    return `<section class="panel"><div class="panel-head"><div><h3>本賽日逐場累計</h3><p class="panel-note">描述性覆盤：只比較三組都完整的已保存賽果。採用${trend.labels[trend.selected]}，不更新正式權重，亦不是新的時間外驗證。</p></div></div><div class="analysis-body">
+      <svg class="trend-chart" viewBox="0 0 320 110" role="img" aria-label="逐場累計首選及前三命中比例"><polyline class="top1" points="${line("top1Rate")}"></polyline><polyline class="top3" points="${line("top3Rate")}"></polyline>${trend.points.map((point, index) => `<circle cx="${x(index).toFixed(1)}" cy="${y(point.top1Rate).toFixed(1)}" r="2.5"></circle>`).join("")}</svg>
+      <div class="probability-legend"><span><i class="research"></i>首選累計</span><span><i class="blend"></i>前三累計</span></div>
+      <div class="table-wrap"><table><caption class="sr-only">逐場三組前三命中及採用排名累計比例</caption><thead><tr><th>場次</th><th>研究前三</th><th>市場前三</th><th>65/35 前三</th><th>採用來源</th><th>採用首選</th><th>累計</th><th>採用前三</th><th>累計</th></tr></thead><tbody>${table}</tbody></table></div></div></section>`;
+  }
+  function renderSevenDimBreakdown(race, analysis) {
+    if (!signals) return "";
+    const quotes = marketQuoteSeries(race);
+    const raceWinOddsMap = {};
+    const racePlaOddsMap = {};
+    for (const r of analysis.allResults) {
+      const n = engine.fact(r.entry, "no");
+      const wq = (quotes[`WIN:${n}`] || []).at(-1)?.quote?.value?.value;
+      const pq = (quotes[`PLA:${n}`] || []).at(-1)?.quote?.value?.value;
+      if (Number.isFinite(wq)) raceWinOddsMap[String(n)] = wq;
+      if (Number.isFinite(pq)) racePlaOddsMap[String(n)] = pq;
+    }
+    const wpDiv = window.MarketHeatEngine && Object.keys(raceWinOddsMap).length && Object.keys(racePlaOddsMap).length
+      ? window.MarketHeatEngine.winPlaceDivergence(raceWinOddsMap, racePlaOddsMap, race.entries.length >= 8 ? 3 : 2)
+      : null;
+    const calV2 = engine.analyzeV2 ? engine.analyzeV2(race, {
+      scenario: scenario(), asOf: data.source.capturedAt,
+      winOddsMap: Object.keys(raceWinOddsMap).length ? raceWinOddsMap : null,
+    }) : null;
+    const calV1 = engine.calibrateProbabilities ? engine.calibrateProbabilities(analysis, window.MODEL_CALIBRATION_V2) : null;
+    const probMap = calV2?.calibrationStatus === "validated" ? calV2.probabilities
+      : calV1?.calibrationStatus === "validated" ? calV1.probabilities : {};
+    const items = analysis.allResults.map((item) => {
+      const no = engine.fact(item.entry, "no");
+      const bd = signals.buildSevenDimensions(race, item, {
+        scenario: scenario(),
+        winSeries: quotes[`WIN:${no}`] || [],
+        raceWinOddsMap,
+        wpDivergenceMap: wpDiv?.status === "available" ? wpDiv.divergence : null,
+      });
+      const calEntry = probMap[String(no)] || null;
+      return { item, key: eid(race, item.entry), no, name: engine.fact(item.entry, "name"), calEntry, ...bd };
+    });
+    const selected = items.find((x) => x.key === state.selectedBreakdownKey) || items[0] || null;
+    return `<section class="panel breakdown-panel"><div class="panel-head"><div><h3>七維度評分明細</h3><p class="panel-note">主表僅顯示「高／中／低」等級與校準勝率；點擊任一馬匹展開 7 項文字診斷卡片</p></div><span class="tag">${esc(calV2?.calibrationStatus === "validated" ? calV2.modelVersion : analysis.modelVersion)}</span></div>
+      <div class="table-wrap" tabindex="0"><table class="breakdown-table"><caption class="sr-only">第 ${race.no} 場七維度評分明細</caption><thead><tr><th>馬號</th><th>馬名</th><th>研究總分</th><th>校準獨贏 / 位置</th><th>評級</th><th>條件</th><th>近績</th><th>磅／分</th><th>檔位</th><th>騎練</th><th>步速</th><th>市場</th></tr></thead><tbody>
+      ${items.map((row) => `<tr class="breakdown-row ${selected && selected.key === row.key ? "selected" : ""}" data-action="select-breakdown" data-id="${esc(row.key)}"><td>${esc(row.no)}</td><td><strong>${esc(row.name)}</strong></td><td>${scoreText(row.item.score)}</td><td>${row.calEntry ? `${(row.calEntry.pWin * 100).toFixed(1)}%${Number.isFinite(row.calEntry.pPlace) ? ` / ${(row.calEntry.pPlace * 100).toFixed(1)}%` : ""}` : "未校準"}</td><td>${row.tier.stars ? "★".repeat(row.tier.stars) : "—"}</td>${row.dimensions.map((d) => `<td><span class="level-chip ${esc(d.level.key)}" title="${esc(d.summary)}">${esc(d.level.label)}</span></td>`).join("")}</tr>`).join("")}
+      </tbody></table></div>
+      ${selected ? `<div class="dim-cards-wrap"><div class="dim-cards-head"><strong>${esc(selected.no)}號 ${esc(selected.name)} · 分項診斷明細</strong><span class="tag">總分 ${scoreText(selected.item.score)} · ${esc(selected.tier.label)}${selected.calEntry ? ` · 校準獨贏 ${(selected.calEntry.pWin * 100).toFixed(1)}%${Number.isFinite(selected.calEntry.pPlace) ? ` · 位置 ${(selected.calEntry.pPlace * 100).toFixed(1)}%` : ""}` : ""}</span></div><div class="dim-cards-grid">${selected.dimensions.map((d) => `<div class="dim-card"><div class="dim-card-top"><span>${esc(d.icon)} ${esc(d.label)}</span><span class="level-chip ${esc(d.level.key)}">${esc(d.level.label)}</span></div><p>${esc(d.summary)}</p><small>樣本數：${esc(d.sampleSize)}</small></div>`).join("")}</div></div>` : ""}
+    </section>`;
+  }
+  function renderMultiPoolAndKellyPanel(race, analysis) {
+    const kellyEngine = window.KellyEngine;
+    if (!engine.analyzeV2) return "";
+    const isCustom = analysis.modelVersion === "ranking-v1-custom";
+    const quotes = marketQuoteSeries(race);
+    const raceWinOddsMap = {};
+    const racePlaOddsMap = {};
+    const raceQinOddsMap = {};
+    for (const r of analysis.allResults) {
+      const n = engine.fact(r.entry, "no");
+      const wq = (quotes[`WIN:${n}`] || []).at(-1)?.quote?.value?.value;
+      const pq = (quotes[`PLA:${n}`] || []).at(-1)?.quote?.value?.value;
+      if (Number.isFinite(wq)) raceWinOddsMap[String(n)] = wq;
+      if (Number.isFinite(pq)) racePlaOddsMap[String(n)] = pq;
+    }
+    for (const [key, series] of Object.entries(quotes)) {
+      if (!key.startsWith("QIN:")) continue;
+      const qv = series.at(-1)?.quote?.value?.value;
+      if (Number.isFinite(qv)) raceQinOddsMap[key.slice(4)] = qv;
+    }
+    const calV2 = isCustom ? null : engine.analyzeV2(race, {
+      scenario: scenario(), asOf: data.source.capturedAt,
+      winOddsMap: Object.keys(raceWinOddsMap).length ? raceWinOddsMap : null,
+    });
+    const validated = calV2?.calibrationStatus === "validated";
+    const topQin = validated && calV2.quinellaProbabilities?.status === "validated"
+      ? (calV2.quinellaProbabilities.topPairs || []).slice(0, 6) : [];
+    const kCfg = state.kelly;
+    const pool = kCfg.pool || "WIN";
+    const kellyOptions = [];
+    if (validated) {
+      if (pool === "WIN" || pool === "PLA") {
+        const oMap = pool === "WIN" ? raceWinOddsMap : racePlaOddsMap;
+        for (const r of analysis.allResults) {
+          const no = String(engine.fact(r.entry, "no"));
+          const name = engine.fact(r.entry, "name");
+          const pRow = calV2.probabilities[no];
+          const prob = pool === "WIN" ? pRow?.pWin : pRow?.pPlace;
+          kellyOptions.push({
+            key: no, label: `${no}號 ${name}`, pool,
+            probability: prob, decimalOdds: oMap[no],
+            calibrationStatus: calV2.calibrationStatus,
+          });
+        }
+      } else if (pool === "QIN" && calV2.quinellaProbabilities?.pairs) {
+        const entryByNo = new Map(analysis.allResults.map((r) => [String(engine.fact(r.entry, "no")), engine.fact(r.entry, "name")]));
+        for (const [pairKey, prob] of Object.entries(calV2.quinellaProbabilities.pairs)) {
+          const [a, b] = pairKey.split("-");
+          kellyOptions.push({
+            key: pairKey, label: `${a} ${entryByNo.get(a) || ""} × ${b} ${entryByNo.get(b) || ""}`,
+            pool: "QIN", probability: prob, decimalOdds: raceQinOddsMap[pairKey],
+            method: "joint", calibrationStatus: calV2.calibrationStatus,
+          });
+        }
+      }
+    }
+    const alloc = kellyEngine ? kellyEngine.allocateRace({
+      bankrollCents: Math.round(Number(kCfg.bankroll || 0) * 100),
+      calibrationStatus: validated ? "validated" : "uncalibrated",
+      config: {
+        fraction: kCfg.fraction,
+        minEdge: kCfg.minEdge,
+        maxSingleFraction: kCfg.maxSingle,
+        maxRaceFraction: kCfg.maxRace,
+        unitCents: 1000,
+      },
+      options: kellyOptions,
+    }) : null;
+    const positiveRows = alloc ? alloc.allocations.filter((a) => a.stakeCents > 0 || (a.edge !== null && a.edge > 0)).sort((x, y) => (y.edge ?? -9) - (x.edge ?? -9)) : [];
+    let kellyBody = "";
+    if (!kellyEngine) {
+      kellyBody = `<div class="blocked">凱利計算模組未載入。</div>`;
+    } else if (isCustom || !validated) {
+      kellyBody = `<div class="blocked">自訂權重（ranking-v1-custom）或未校準模型不允許計算凱利注碼；請恢復預設權重以啟用。</div>`;
+    } else if (alloc.status === "unavailable") {
+      kellyBody = `<div class="blocked">此場尚未載入 ${esc(pool)} 核實賠率（狀態：${esc(alloc.reason)}）。請先於「市場／來源」頁貼上或匯入賠率快照後再試算，系統不會使用假賠率。</div>`;
+    } else if (alloc.status === "no_positive_edge" || !positiveRows.length) {
+      kellyBody = `<div class="blocked">依目前 ${esc(pool)} 賠率與門檻（Edge ≥ ${(kCfg.minEdge * 100).toFixed(0)}%），本場沒有具正期望值優勢之選項；凱利建議注碼為 HK$0（空倉風控）。</div>`;
+    } else {
+      kellyBody = `<div class="table-wrap" tabindex="0"><table><caption class="sr-only">凱利注碼試算結果</caption><thead><tr><th>選項</th><th>模型勝率</th><th>目前賠率</th><th>隱含機率</th><th>優勢 Edge</th><th>建議注碼</th><th>狀態</th></tr></thead><tbody>
+        ${positiveRows.map((a) => `<tr><td><strong>${esc(a.label)}</strong></td><td>${(a.probability * 100).toFixed(1)}%</td><td>${a.decimalOdds.toFixed(2)}</td><td>${(a.impliedProb * 100).toFixed(1)}%</td><td>${a.edge >= 0 ? "+" : ""}${(a.edge * 100).toFixed(1)}%</td><td><strong>${a.stakeCents > 0 ? money(a.stakeCents) : "HK$0"}</strong></td><td>${esc(a.reason)}</td></tr>`).join("")}
+      </tbody></table></div>
+      <p class="panel-note">本場總建議注碼：<strong>${money(alloc.totalStakeCents)}</strong>（佔本金 ${(alloc.totalExposureFraction * 100).toFixed(2)}%${alloc.raceCapScaled ? "，已觸發單場上限縮放" : ""}）· 理論期望淨值：${alloc.expectedEvCents >= 0 ? "+" : ""}${money(Math.round(alloc.expectedEvCents))} · 僅供研究，不提交投注。</p>`;
+    }
+    return `<section class="panel kelly-panel">
+      <div class="panel-head"><div><h3>多彩池聯合機率（QIN）與凱利準則注碼管理</h3><p class="panel-note">Plackett-Luce 折扣聯合機率（γ₂=${esc(calV2?.quinellaProbabilities?.gamma2 ?? 0.85)}）＋分數凱利風控（僅在模型勝算高於賠率隱含機率時配置注碼）</p></div><span class="tag">${esc(validated ? calV2.modelVersion : "uncalibrated")}</span></div>
+      ${topQin.length ? `<div class="dim-cards-wrap"><div class="dim-cards-head"><strong>連贏（QIN）模型機率前 6 組合</strong><span class="tag">聯合機率 method=joint · 位置名額 ${esc(calV2.placeSlots)} 位</span></div><div class="table-wrap"><table><thead><tr><th>排名</th><th>連贏組合</th><th>聯合機率</th><th>公平賠率</th><th>目前賠率</th></tr></thead><tbody>
+        ${topQin.map((pair, idx) => `<tr><td>#${idx + 1}</td><td><strong>${esc(pair.horses[0])} ${esc(pair.names[0])} × ${esc(pair.horses[1])} ${esc(pair.names[1])}</strong></td><td>${(pair.probability * 100).toFixed(2)}%</td><td>${pair.fairOdds ? pair.fairOdds.toFixed(1) : "—"}</td><td>${raceQinOddsMap[pair.pairKey] ? raceQinOddsMap[pair.pairKey].toFixed(1) : "未提供"}</td></tr>`).join("")}
+      </tbody></table></div></div>` : ""}
+      <div class="controls-row" style="margin-top:12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+        <label>彩池 <select id="kelly-pool" class="select"><option value="WIN" ${pool === "WIN" ? "selected" : ""}>獨贏 WIN</option><option value="PLA" ${pool === "PLA" ? "selected" : ""}>位置 PLA</option><option value="QIN" ${pool === "QIN" ? "selected" : ""}>連贏 QIN</option></select></label>
+        <label>研究本金 (HK$) <input id="kelly-bankroll" class="select" type="number" min="100" step="100" value="${esc(kCfg.bankroll)}" style="width:110px;"></label>
+        <label>凱利倍數 <select id="kelly-fraction" class="select"><option value="0.125" ${kCfg.fraction === 0.125 ? "selected" : ""}>1/8 Kelly (保守)</option><option value="0.25" ${kCfg.fraction === 0.25 ? "selected" : ""}>1/4 Kelly (預設)</option><option value="0.5" ${kCfg.fraction === 0.5 ? "selected" : ""}>1/2 Kelly</option></select></label>
+        <label>最低 Edge <select id="kelly-min-edge" class="select"><option value="0" ${kCfg.minEdge === 0 ? "selected" : ""}>0%</option><option value="0.05" ${kCfg.minEdge === 0.05 ? "selected" : ""}>+5% (預設)</option><option value="0.1" ${kCfg.minEdge === 0.1 ? "selected" : ""}>+10% (嚴格)</option></select></label>
+        <label>單場上限 <select id="kelly-max-race" class="select"><option value="0.05" ${kCfg.maxRace === 0.05 ? "selected" : ""}>5% (預設)</option><option value="0.1" ${kCfg.maxRace === 0.1 ? "selected" : ""}>10%</option></select></label>
+      </div>
+      <div style="margin-top:10px;">${kellyBody}</div>
+    </section>`;
+  }
+  function sheetFor(race) {
+    const sheet = window.SHEET_DATA;
+    if (!sheet || sheet.meetingDate !== meetingDate || sheet.rankingEligible !== false) return null;
+    return (sheet.races || []).find((item) => item.raceNo === race.no) || null;
+  }
+  function renderSheet(race, analysis) {
+    const sheetRace = sheetFor(race);
+    if (!sheetRace) {
+      return `<section class="panel"><div class="panel-head"><div><h3>電子排位</h3><p class="panel-note">sheet-analysis-v1 · 不參與 ranking-v1</p></div><span class="data-chip warn">未提供</span></div><div class="blocked">此賽日未有本地電子排位表。不會用其他日期補值，亦不會改變研究分數。</div></section>`;
+    }
+    const byNo = new Map(sheetRace.runners.map((runner) => [runner.horseNo, runner]));
+    const rows = analysis.allResults.map((item) => {
+      const runner = byNo.get(engine.fact(item.entry, "no"));
+      const matched = runner && runner.name === engine.fact(item.entry, "name");
+      const odds = matched ? runner.odds : null;
+      const symbols = matched ? runner.symbols : null;
+      const tips = matched ? runner.tips : {};
+      const roles = ["免費貼士", "賠貼士", "臨場貼士", "1小時前貼士", "參考", "正列", "負列"]
+        .filter((key) => tips[key] != null).map((key) => `${key} ${tips[key]}`).join(" · ");
+      const symbol = symbols ? `${symbols.directionLabel || "—"} · ${symbols.iconLabel || "—"} · ${symbols.color || "—"}` : "馬號或馬名不符";
+      const finish = matched ? (runner.finish ?? runner.finishText ?? "—") : "—";
+      return `<tr><td>${esc(engine.fact(item.entry, "no"))} ${esc(engine.fact(item.entry, "name"))}</td><td>${scoreText(item.score)}</td><td>${odds ? esc(odds.open) : "—"}</td><td>${odds ? esc(odds.fiveMinutes) : "—"}</td><td>${odds ? esc(odds.final) : "—"}</td><td>${odds ? esc(odds.trend) : "—"}</td><td>${esc(symbol)}</td><td>${esc(roles || "—")}</td><td>${esc(finish)}</td></tr>`;
+    }).join("");
+    return `<section class="panel"><div class="panel-head"><div><h3>電子排位</h3><p class="panel-note">賽後資料，不參與 ranking-v1。賠率來源未核實，貼士是填入判斷。</p></div><span class="data-chip warn">sheet-analysis-v1</span></div>
+      <div class="table-wrap" tabindex="0"><table><caption class="sr-only">電子排位同研究分數並列</caption><thead><tr>${["馬匹", "研究分數", "賠率", "5分鐘", "最終賠", "走勢", "符號", "貼士角色", "名次"].map((label) => `<th scope="col">${label}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div></section>`;
+  }
+  function renderCompare() {
+    const p = route().params;
+    const race = data.races.find((r) => r.no === Number(p.get("raceNo")));
+    const ids = (p.get("entries") || "").split(",").filter(Boolean);
+    if (!race || p.get("meetingId") !== meetingId || ids.length < 2 || ids.length > 4 || new Set(ids).size !== ids.length) {
+      return invalid("比較連結無效；請在單場勾選 2–4 匹馬。");
+    }
+    const analysis = analyze(race);
+    const horses = ids.map((id) => analysis.allResults.find((item) => eid(race, item.entry) === id));
+    if (horses.some((h) => !h)) return invalid("比較快照不存在，請重新選擇。");
+    const fixedFacts = [["近績（新→舊）", (h) => engine.fact(h.entry, "form")], ["檔位", (h) => engine.fact(h.entry, "draw")], ["負磅（磅）", (h) => engine.fact(h.entry, "weight")], ["官方評分", (h) => engine.fact(h.entry, "rating")], ["騎師", (h) => engine.fact(h.entry, "jockey")], ["練馬師", (h) => engine.fact(h.entry, "trainer")]];
+    const researchFacts = rankBySpread([
+      ["研究分數", horses.map((h) => h.score), (h) => scoreText(h.score)],
+      ["場內排名", horses.map((h) => h.rank), (h) => h.rank || "資料不足"],
+      ["觀測權重", horses.map((h) => h.observedWeight), (h) => `${scoreText(h.observedWeight)}%`],
+      ...Object.keys(labels).map((key) => [labels[key], horses.map((h) => h.subs[key]), (h) => scoreText(h.subs[key])]),
+    ].map(([name, values, fn]) => ({ name, fn, spread: numericSpread(values) })));
+    const primaryFacts = researchFacts.slice(0, 5);
+    const moreFacts = researchFacts.slice(5);
+    const returnPath = p.get("return") || racePath(race);
+    const factRows = (items) => items.map((item) => `<tr><th scope="row">${esc(item.name || item[0])}</th>${horses.map((h) => `<td>${esc((item.fn || item[1])(h))}</td>`).join("")}</tr>`).join("");
+    return `<a class="back-link" href="#${returnPath}">← 返回第 ${race.no} 場</a>${heading("SIDE BY SIDE", "把差異放在一起看", `${race.name} · 同場同一快照 · ${analysis.modelVersion}`)}
+      <section class="panel compare-layout"><p class="compare-summary">已展開差異最大的 ${primaryFacts.length} 個研究維度</p><div class="table-wrap"><table class="compare-table"><thead><tr><th scope="col">研究維度</th>${horses.map((h) => `<th scope="col"><button class="horse-link" data-action="horse" data-race="${race.no}" data-horse="${h.entry.no}">${h.entry.no} ${esc(h.entry.name)}</button></th>`).join("")}</tr></thead><tbody>${factRows(fixedFacts)}${factRows(primaryFacts)}</tbody></table></div>${moreFacts.length ? `<details class="compare-more"><summary>其他研究維度（${moreFacts.length}）</summary><div class="table-wrap"><table class="compare-table"><tbody>${factRows(moreFacts)}</tbody></table></div></details>` : ""}</section>
+      <div class="notice">「—」表示缺失或樣本不足，不代表零分。研究分數只可在本場比較，不能跨場次直接排序。</div>`;
+  }
+  function normEntityName(x) {
+    return String(x || "").replace(/[\s\u3000·•・\-_]/g, "").trim();
+  }
+  let cachedGroups = null;
+  function sameDayGroups() {
+    if (cachedGroups) return cachedGroups;
+    const owners = new Map();
+    const trainers = new Map();
+    for (const r of data.races || []) {
+      for (const e of r.entries || []) {
+        const rec = { raceNo: r.no, raceName: r.name, distance: r.distance, horseNo: e.no, name: e.name, jockey: engine.fact(e, "jockey"), trainer: engine.fact(e, "trainer"), rating: engine.fact(e, "rating") };
+        const owner = engine.fact(e, "owner");
+        if (owner) {
+          if (!owners.has(owner)) owners.set(owner, []);
+          owners.get(owner).push(rec);
+        }
+        if (rec.trainer) {
+          if (!trainers.has(rec.trainer)) trainers.set(rec.trainer, []);
+          trainers.get(rec.trainer).push(rec);
+        }
+      }
+    }
+    cachedGroups = { owners, trainers };
+    return cachedGroups;
+  }
+  function showPerson(role, name) {
+    const profiles = window.ENTITY_PROFILES_V1;
+    const bucket = role === "jockey" ? profiles?.jockeys : profiles?.trainers;
+    const prof = bucket?.[name] || null;
+    const roleLabel = role === "jockey" ? "騎師檔案" : "練馬師檔案";
+    const partnerLabel = role === "jockey" ? "練馬師" : "騎師";
+    dialogTrigger = document.activeElement;
+    dialog.innerHTML = `<div class="drawer-card"><button class="drawer-close" data-action="close-dialog" aria-label="關閉檔案">×</button>
+      <div class="eyebrow">${esc(roleLabel)} · ENTITY PROFILES</div><h3 id="horse-title">${esc(name)}</h3>
+      ${prof ? `
+        <p class="race-subtitle">跨 ${esc(profiles.sourceMeetings)} 賽日官方賽果統計（截至 ${esc(profiles.latestMeetingDate)}）</p>
+        <div class="kpi-mini-grid">
+          ${[["出賽", prof.kpis.starts], ["冠軍", prof.kpis.wins], ["亞／季", `${prof.kpis.seconds}/${prof.kpis.thirds}`], ["勝率", `${prof.kpis.winRate}%`], ["上名率", `${prof.kpis.placeRate}%`], ["近10日勝", prof.kpis.recent10dWins]].map(([k, v]) => `<div class="kpi-mini-card"><span>${k}</span><strong>${esc(v)}</strong></div>`).join("")}
+        </div>
+        <div class="drawer-section"><h4>騎練配對表現（Top 10）</h4><div class="table-wrap"><table><thead><tr><th>${partnerLabel}</th><th>出賽</th><th>冠-亞-季</th><th>勝率</th><th>上名率</th></tr></thead><tbody>
+          ${prof.partners.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.starts}</td><td>${p.wins}-${p.seconds}-${p.thirds}</td><td>${p.winRate}%</td><td>${p.placeRate}%</td></tr>`).join("") || '<tr><td colspan="5">尚無配對記錄</td></tr>'}
+        </tbody></table></div></div>
+        <div class="drawer-section"><h4>最近出賽記錄</h4><div class="table-wrap"><table><thead><tr><th>日期</th><th>場次</th><th>馬名</th><th>${partnerLabel}</th><th>名次</th><th>賠率</th></tr></thead><tbody>
+          ${prof.recentRides.map((r) => `<tr><td>${esc(r.date)}</td><td>${esc(venueLabel(r.venue))} R${r.raceNo}</td><td>${esc(r.horseName)}</td><td>${esc(r.partner)}</td><td>${esc(r.positionText)}</td><td>${r.winOdds ?? "—"}</td></tr>`).join("")}
+        </tbody></table></div></div>
+      ` : `<div class="blocked">官方賽果資料庫暫無「${esc(name)}」本季本地紀錄（可能為國際賽客串騎師或新練馬師）。</div>`}
+    </div>`;
+    dialog.showModal();
+    dialog.querySelector("button").focus();
+  }
+  function showGroupModal(kind, name) {
+    const groups = sameDayGroups();
+    const list = (kind === "owner" ? groups.owners : groups.trainers).get(name) || [];
+    const titlePrefix = kind === "owner" ? "馬主放大鏡" : "同倉出賽放大鏡";
+    const prof = kind === "stable" ? window.ENTITY_PROFILES_V1?.trainers?.[name] : null;
+    dialogTrigger = document.activeElement;
+    dialog.innerHTML = `<div class="drawer-card"><button class="drawer-close" data-action="close-dialog" aria-label="關閉放大鏡">×</button>
+      <div class="eyebrow">${esc(titlePrefix)} · ${esc(meetingDate)}</div><h3 id="horse-title">${esc(name)}</h3>
+      <p class="race-subtitle">同日共派出 ${list.length} 匹正選馬出賽</p>
+      <div class="pill-links">${[...new Set(list.map((x) => x.raceNo))].map((rno) => `<a href="#${home}/races/${rno}" data-action="close-dialog">第 ${rno} 場</a>`).join("")}</div>
+      ${prof ? `<div class="kpi-mini-grid">${[["本季出賽", prof.kpis.starts], ["本季冠軍", prof.kpis.wins], ["本季勝率", `${prof.kpis.winRate}%`]].map(([k, v]) => `<div class="kpi-mini-card"><span>${k}</span><strong>${esc(v)}</strong></div>`).join("")}</div>` : ""}
+      <div class="drawer-section"><h4>今日出賽名單</h4><div class="table-wrap"><table><thead><tr><th>場次</th><th>馬號／馬名</th><th>騎師</th><th>評分</th><th>途程</th></tr></thead><tbody>
+        ${list.map((x) => `<tr><td>R${x.raceNo}</td><td><strong>${x.horseNo} ${esc(x.name)}</strong></td><td>${esc(x.jockey)}</td><td>${esc(x.rating)}</td><td>${x.distance}m</td></tr>`).join("")}
+      </tbody></table></div></div>
+    </div>`;
+    dialog.showModal();
+    dialog.querySelector("button").focus();
+  }
+  function showTrials(race, no) {
+    const e = race.entries.find((x) => x.no === Number(no));
+    if (!e) return;
+    const trials = Array.isArray(e.sameDistanceTrialWins) ? e.sameDistanceTrialWins : (Array.isArray(e.trials) ? e.trials : []);
+    dialogTrigger = document.activeElement;
+    dialog.innerHTML = `<div class="drawer-card"><button class="drawer-close" data-action="close-dialog" aria-label="關閉試閘明細">×</button>
+      <div class="eyebrow">BARRIER TRIALS · RACE ${race.no}</div><h3 id="horse-title">${e.no}號 ${esc(e.name)} · 試閘明細</h3>
+      ${trials.length ? `<div class="drawer-section"><div class="table-wrap"><table><thead><tr><th>日期</th><th>途程</th><th>走位</th><th>時間</th><th>場地</th><th>騎師</th></tr></thead><tbody>
+        ${trials.map((t) => `<tr><td>${esc(t.date)}</td><td>${esc(t.distanceM)}m</td><td>${esc(t.runningPos)}</td><td>${esc(t.time)}</td><td>${esc(t.going)}</td><td>${esc(t.jockey)}</td></tr>`).join("")}
+      </tbody></table></div></div>` : `<div class="blocked">此賽日官方馬簿 PDF 尚未結構化獨立試閘明細表；系統恪守零造假原則，不補造試閘數據。</div>`}
+    </div>`;
+    dialog.showModal();
+    dialog.querySelector("button").focus();
+  }
+  function showHorse(race, no) {
+    const item = analyze(race).allResults.find((r) => r.entry.no === Number(no));
+    if (!item) return;
+    const e = item.entry;
+    const prof = window.ENTITY_PROFILES_V1?.horses?.[normEntityName(e.name)] || null;
+    const profHtml = prof ? `
+      <div class="drawer-section"><h4>本季檔案與馬匹簡評</h4>
+        <div class="auto-summary-box">${esc(prof.autoSummary)}</div>
+        <div class="kpi-mini-grid">
+          ${[["出賽", prof.career.starts], ["冠軍", prof.career.wins], ["亞／季", `${prof.career.seconds}/${prof.career.thirds}`], ["勝率", `${prof.career.winRate}%`], ["上名率", `${prof.career.placeRate}%`], ["最新體重", prof.weightTrend.at(-1)?.bodyWeight ? `${prof.weightTrend.at(-1).bodyWeight}磅` : "—"]].map(([k, v]) => `<div class="kpi-mini-card"><span>${k}</span><strong>${esc(v)}</strong></div>`).join("")}
+        </div>
+        <details class="payout-details" open><summary>場地 × 路程戰績（${prof.venueDistanceMatrix.length}）</summary><div class="table-wrap"><table><thead><tr><th>場地／路程</th><th>出賽</th><th>冠-亞-季</th></tr></thead><tbody>${prof.venueDistanceMatrix.map((v) => `<tr><td>${esc(v.label)}</td><td>${v.starts}</td><td>${v.wins}-${v.seconds}-${v.thirds}</td></tr>`).join("")}</tbody></table></div></details>
+        <details class="payout-details"><summary>場地狀況與騎練配搭</summary><div class="table-wrap"><table><thead><tr><th>場地狀況</th><th>出賽</th><th>冠-亞-季</th></tr></thead><tbody>${prof.goingMatrix.map((g) => `<tr><td>${esc(g.going)}</td><td>${g.starts}</td><td>${g.wins}-${g.seconds}-${g.thirds}</td></tr>`).join("")}</tbody></table></div>
+        <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>騎師</th><th>練馬師</th><th>出賽</th><th>勝率</th></tr></thead><tbody>${prof.jockeyTrainerPairs.map((p) => `<tr><td>${esc(p.jockey)}</td><td>${esc(p.trainer)}</td><td>${p.starts}</td><td>${p.winRate}%</td></tr>`).join("")}</tbody></table></div></details>
+        ${prof.weightTrend.length ? `<details class="payout-details"><summary>排位體重變化（近 ${prof.weightTrend.length} 仗）</summary><div class="table-wrap"><table><thead><tr><th>日期</th><th>場次</th><th>排位體重</th><th>變化</th></tr></thead><tbody>${prof.weightTrend.map((w) => `<tr><td>${esc(w.date)}</td><td>R${w.raceNo}</td><td>${w.bodyWeight} 磅</td><td>${w.delta > 0 ? `▲ +${w.delta}` : w.delta < 0 ? `▼ ${w.delta}` : "—"}</td></tr>`).join("")}</tbody></table></div></details>` : ""}
+        <details class="payout-details"><summary>本季官方賽果全紀錄（${prof.history.length}）</summary><div class="table-wrap"><table><thead><tr><th>日期</th><th>路程</th><th>名次</th><th>走位</th><th>時間</th><th>賠率</th></tr></thead><tbody>${prof.history.map((h) => `<tr><td>${esc(h.date)}</td><td>${esc(venueLabel(h.venue))} ${h.distance}m</td><td>${esc(h.positionText)}</td><td>${esc((h.runningPositions || []).join("-") || "—")}</td><td>${esc(h.finishTime)}</td><td>${h.winOdds ?? "—"}</td></tr>`).join("")}</tbody></table></div></details>
+      </div>` : "";
+    dialogTrigger = document.activeElement;
+    dialog.innerHTML = `<div class="drawer-card"><button class="drawer-close" data-action="close-dialog" aria-label="關閉馬匹詳情">×</button>
+      <div class="eyebrow">RACE ${race.no} · HORSE ${e.no} · ${esc(e.code)}</div><h3 id="horse-title">${esc(e.name)}</h3><p class="race-subtitle">${esc(e.jockey)} · ${esc(e.trainer)}</p>
+      ${profHtml}
+      <div class="drawer-section"><h4>研究分數 ${scoreText(item.score)}</h4><p class="panel-note">基準 ${scoreText(item.baselineScore)}／情境 ${scoreText(item.scenarioScore)} · 觀測權重 ${scoreText(item.observedWeight)}%</p>
+      ${Object.keys(labels).map((key) => { const f = item.features[key]; return `<div class="feature-row"><div><strong>${labels[key]}</strong><span>${scoreText(item.subs[key])}</span></div><div class="bar"><i style="width:${item.subs[key] ?? 0}%"></i></div><p>${esc(f.note)}</p><small>狀態：${f.value == null ? "缺失" : "由官方資料衍生的研究分數"} · PDF ${[...new Set(f.sourceRefs.map((r) => r.page).filter(Boolean))].join("、") || "—"} 頁</small></div>`; }).join("")}</div>
+      <div class="drawer-section"><h4>落雨／濕地往績明細</h4>${(() => {
+        const wet = wetSummaryForEntry(race, e);
+        if (!wet || !wet.totalSample) return '<p class="panel-note">近五仗及已保存官方賽果未見濕地紀錄。</p>';
+        return `<p class="panel-note">草地濕地：${wet.turfTop3}/${wet.turfSample}（${wet.turfWins} 勝） · 全天候濕地：${wet.allWeatherTop3}/${wet.allWeatherSample} · 平均表現分 ${wet.avgPerfScore == null ? "—" : scoreText(wet.avgPerfScore)}</p>
+        <div class="table-wrap"><table><thead><tr><th>日期</th><th>場地／表面</th><th>途程</th><th>場地狀況</th><th>名次</th><th>來源</th></tr></thead><tbody>${wet.records.map((rec) => `<tr><td>${esc(rec.date || "—")}</td><td>${esc(venueLabel(rec.venue) || "—")} ${esc(rec.surface === "TURF" ? "草地" : "全天候")}</td><td>${esc(rec.distanceM ? `${rec.distanceM}m` : "—")}</td><td>${esc(rec.going)}</td><td>${rec.placing}／${rec.fieldSize}</td><td>${esc(rec.source === "official_db" ? "官方賽果庫" : "近五仗")}</td></tr>`).join("")}</tbody></table></div>`;
+      })()}</div>
+      <div class="drawer-section"><h4>近績 · 新至舊</h4><div class="table-wrap"><table><thead><tr><th>日期</th><th>名次／出馬數</th><th>途程</th></tr></thead><tbody>${(e.formLines || []).map((l) => `<tr><td>${esc(engine.value(l.date))}</td><td>${esc(engine.value(l.placing))}／${esc(engine.value(l.fieldSize))}</td><td>${esc(engine.value(l.distanceM))}m</td></tr>`).join("") || '<tr><td colspan="3">沒有可用本地往績</td></tr>'}</tbody></table></div></div>
+      <div class="drawer-section"><h4>逐欄来源與狀態</h4><dl>${Object.entries(e.fields || {}).map(([key, f]) => `<dt>${esc(({ no: "馬號", name: "馬名", code: "烙印", draw: "檔位", weight: "負磅", rating: "評分", form: "近績", jockey: "騎師", trainer: "練馬師" })[key] || key)} · ${esc(f.status)}</dt><dd>${esc(f.value)}<small class="table-secondary">PDF 第 ${esc(f.sourceRefs?.[0]?.page)} 頁 · 原值：${esc(f.sourceRefs?.[0]?.rawValue)}</small></dd>`).join("")}</dl><p class="footnote">${(e.flags || []).map(esc).join("、") || "未擷取額外披露；不代表沒有傷患或其他提示。"}</p></div></div>`;
+    dialog.showModal();
+    dialog.querySelector("button").focus();
+  }
+  function latestMarketQuotes(race) {
+    const snapshots = Array.isArray(marketContext().snapshots) ? marketContext().snapshots : [];
+    const latest = {};
+    const runners = new Set(race.entries.map((entry) => entry.no));
+    const keys = [
+      ...race.entries.flatMap((entry) => [["WIN", `horse-${entry.no}`], ["PLA", `horse-${entry.no}`]]),
+      ...snapshots.flatMap((snapshot) => validComboSnapshot(snapshot, runners) ? [[snapshot.pool, snapshot.selectionKey]] : []),
+    ];
+    for (const [pool, key] of keys) {
+      const rows = snapshots
+        .filter((snapshot) => snapshot.meetingId === meetingId && snapshot.raceNo === race.no
+          && snapshot.pool === pool && snapshot.selectionKey === key
+          && window.MarketHeatEngine?.validateSnapshot(snapshot, { meetingId, raceNo: race.no, pool }).ok
+          && Number(snapshot.quote?.value?.value) > 1)
+        .sort((a, b) => Date.parse(b.asOf) - Date.parse(a.asOf));
+      if (rows[0]) latest[`${pool}:${["WIN", "PLA"].includes(pool) ? key.slice(6) : key}`] = rows[0];
+    }
+    return latest;
+  }
+  function validComboSnapshot(snapshot, runners) {
+    const definition = ADVICE_POOLS.find(([code]) => code === snapshot.pool);
+    if (!definition || ["WIN", "PLA"].includes(snapshot.pool)) return false;
+    const ordered = definition[3];
+    const match = new RegExp(`^${ordered ? "ordered" : "combo"}-(\\d+(?:-\\d+){${definition[2] - 1}})$`).exec(snapshot.selectionKey || "");
+    if (!match) return false;
+    const numbers = match[1].split("-").map(Number);
+    const unique = new Set(numbers);
+    return unique.size === numbers.length && numbers.every((number) => runners.has(number))
+      && (ordered || numbers.every((number, index) => index === 0 || numbers[index - 1] < number));
+  }
+  function marketQuoteSeries(race) {
+    const snapshots = Array.isArray(marketContext().snapshots) ? marketContext().snapshots : [];
+    const series = {};
+    for (const pool of ["WIN", "PLA"]) {
+      for (const entry of race.entries) {
+        series[`${pool}:${entry.no}`] = snapshots
+          .filter((snapshot) => snapshot.meetingId === meetingId && snapshot.raceNo === race.no
+            && snapshot.pool === pool && snapshot.selectionKey === `horse-${entry.no}`
+            && window.MarketHeatEngine?.validateSnapshot(snapshot, { meetingId, raceNo: race.no, pool }).ok)
+          .sort((a, b) => Date.parse(a.asOf) - Date.parse(b.asOf));
+      }
+    }
+    return series;
+  }
+  function renderMarkets() {
+    const context = marketContext();
+    const summaries = window.MarketHeatEngine?.summarize(context, { meetingId });
+    const marketRows = (summaries || []).map((item) => `<tr><td>${esc(item.pool || "—")}</td><td>${esc(item.status)}</td><td>${item.heatScore == null ? "—" : scoreText(item.heatScore)}</td><td>${item.selectionSharePct == null ? "—" : `${scoreText(item.selectionSharePct)}%`}</td><td>${item.quoteChangePct == null ? "—" : `${scoreText(item.quoteChangePct)}%`}</td><td>${esc(item.methodologyNote || "—")}</td></tr>`).join("");
+    const quoteRows = data.races.map((race) => {
+      const latest = latestMarketQuotes(race);
+      return race.entries.map((entry) => {
+        const win = latest[`WIN:${entry.no}`];
+        const place = latest[`PLA:${entry.no}`];
+        if (!win && !place) return "";
+        const quoteText = (snapshot) => snapshot?.quote?.value?.value == null ? "未提供" : Number(snapshot.quote.value.value).toFixed(2);
+        const statusText = (snapshot) => snapshot?.quote?.value?.status === "estimated" ? "手動貼上" : (snapshot ? "已匯入" : "未提供");
+        return `<tr><td>第 ${race.no} 場</td><td>${entry.no} ${esc(entry.name)}</td><td>${quoteText(win)}</td><td>${quoteText(place)}</td><td>${esc(win?.asOf || place?.asOf || "—")}</td><td>${esc(statusText(win || place))}</td><td>${[win, place].filter(Boolean).length}</td></tr>`;
+      }).join("");
+    }).join("");
+    const contextJob = state.contextSync.job;
+    const contextAction = !serviceEligible
+      ? `<button class="ghost-btn" data-action="sync-context" disabled>此賽日未提供同步</button>`
+      : localServiceMode()
+      ? `<button class="primary-btn" data-action="sync-context" ${contextJob?.status === "running" ? "disabled" : ""}>${contextJob?.status === "running" ? "正在更新…" : "更新市場及天氣"}</button>`
+      : `<button class="ghost-btn" data-action="sync-context">啟動本機服務後更新</button>`;
+    const contextProgress = contextJob?.status === "running"
+      ? `<div class="sync-progress" role="status">已處理 ${contextJob.completed || 0}／${contextJob.total || 10} 個來源項目${contextJob.currentRace ? ` · 市場第 ${contextJob.currentRace} 場` : ""}</div>`
+      : "";
+    const importPanel = !importEligible ? `<div class="blocked">${pdfOnlyMessage}</div>` : `<section class="panel"><div class="panel-head"><div><h3>快速貼上／批次錄入賠率</h3><p class="panel-note">從公開網頁複製賠率後貼上（每行「馬號 賠率」，例如 <code>1 4.5</code>）。本機服務模式會自動累積時間線；離線模式可匯出標準 CSV。</p></div><div><button class="primary-btn" data-action="quick-import-odds" ${state.contextSync.importing ? "disabled" : ""}>${localImportMode() ? "寫入並累積快照" : "轉成標準 CSV 下載"}</button></div></div>
+      <div class="form-columns"><label class="form-field">場次<select id="quick-odds-race" class="select">${data.races.map((r) => `<option value="${r.no}">第 ${r.no} 場 · ${esc(r.time)} · ${r.distance}m</option>`).join("")}</select></label><label class="form-field">彩池<select id="quick-odds-pool" class="select"><option value="WIN">獨贏 WIN</option><option value="PLA">位置 PLA</option></select></label></div>
+      <label class="form-field">賠率內容（每行一匹：馬號 賠率）<textarea id="quick-odds-text" class="select" rows="5" placeholder="1 4.5&#10;2 12&#10;3 3.2"></textarea></label></section>
+      <section class="panel"><div class="panel-head"><div><h3>匯入本地研究快照（CSV／JSON）</h3><p class="panel-note">支援 CSV／JSON；不會上傳。匯入資料會保留 SHA-256、來源列及時間狀態。</p></div><button class="primary-btn" data-action="import-context" ${state.contextSync.importing ? "disabled" : ""}>${state.contextSync.importing ? "正在匯入…" : "匯入至本機 context"}</button></div>
+      <div class="form-columns"><label class="form-field">市場快照（可選）<input id="market-import-file" type="file" accept=".csv,.json,application/json,text/csv"></label><label class="form-field">天氣／官方 going（可選）<input id="weather-import-file" type="file" accept=".csv,.json,application/json,text/csv"></label></div>
+      <p class="footnote">市場必須提供同一 scope 的多個時間快照，才會計算變化；天氣必須符合 capturedAt ≤ asOf &lt; eventAt。範本位於 data/import-templates/。</p></section>`;
+    const weather = weatherContext();
+    const weatherStatus = weather.status || "unavailable";
+    const historical = state.historicalWeather.data;
+    const historicalJob = state.historicalWeather.job;
+    const historicalAction = !serviceEligible
+      ? `<button class="ghost-btn" data-action="sync-historical-weather" disabled>此賽日未提供同步</button>`
+      : localServiceMode()
+      ? `<button class="ghost-btn" data-action="sync-historical-weather" ${historicalJob?.status === "running" ? "disabled" : ""}>${historicalJob?.status === "running" ? "正在更新歷史天氣…" : "同步歷史天氣資料"}</button>`
+      : `<button class="ghost-btn" data-action="sync-historical-weather">啟動本機服務後更新</button>`;
+    const historicalSummary = historical
+      ? `<div class="explain"><strong>歷史天氣觀測</strong><br>日期：${esc(historical.date)} · 狀態：${esc(historical.status)} · ${esc(historical.rankingExclusionReason || "")}<br>${Object.values(historical.stations || []).map((station) => `${esc(station.station)}：${Object.entries(station.fields || {}).map(([key, value]) => `${esc(key)}=${esc(value.value == null ? "—" : value.value)}`).join(" · ")}`).join("<br>")}</div>`
+      : `<p class="panel-note">${serviceEligible ? "尚未同步歷史天氣 CSV；資料會保存為覆盤觀測，不直接修改排名。" : importEligible ? "歷史天氣自動同步目前僅限 2026-10-07；本賽日可使用上方天氣／官方 going CSV／JSON 手動匯入。" : pdfOnlyMessage}</p>`;
+    return `${heading("SOURCES & MARKET", "先知道資料來自哪裏", "全部只讀 · 無登入 · 無自動抓取 · 無雲端同步")}
+      <section class="source-grid">${[
+        ["官方馬簿 PDF", "文字層已核對", `${data.races.length} 場、${entryCount} 匹正選馬；逐欄頁碼及原值可追溯。近績已按實際日期轉為新至舊。`, "本機檔案"],
+        ["馬會公開市場頁", serviceEligible ? (context.status === "available" ? "已取得公開快照" : "需按鈕讀取") : importEligible ? (context.status === "manual_only" ? "已匯入本地賠率" : "支援手動匯入") : "未提供", serviceEligible ? `只限固定 ${meetingDate}／${venue} R1–R${data.races.length} 公開頁；不使用 GraphQL、登入、Cookie 或投注功能。頁面外殼或缺少歷史時間線時會保持 unavailable。` : importEligible ? importOnlyMessage : pdfOnlyMessage, serviceEligible ? "loopback only" : importEligible ? "manual import" : "PDF only"],
+        ["天文台 current weather", serviceEligible ? (weatherStatus === "available" ? "已取得 current snapshot" : "歷史賽日不可回填") : importEligible ? (weatherStatus === "manual_only" ? "已匯入天氣快照" : "支援手動匯入") : "未提供", serviceEligible ? `只讀 HKO rhrread；跑馬地／沙田分開保存。current 讀數不會冒充 ${meetingDate} 賽日天氣。` : importEligible ? importOnlyMessage : pdfOnlyMessage, serviceEligible ? "loopback only" : importEligible ? "manual import" : "PDF only"],
+        ["iHorse 公開頁", "研究參考", "公開功能包括 IH 指數、賠率走勢、場地統計及過關試算；未複製私有模型或資料。/api/、/advapi/ 和登入頁封鎖。", "無第三方指標快照"],
+      ].map(([title, status, text, tag]) => `<article class="panel source-card"><span class="tag">${esc(tag)}</span><h3>${esc(title)}</h3><strong>${esc(status)}</strong><p>${esc(text)}</p></article>`).join("")}</section>
+      <section class="panel market-empty"><div class="panel-head"><div><div class="eyebrow">MARKET FUNDS HEAT PROXY</div><h3>市場資金熱度代理</h3></div>${contextAction}</div><p>彩池總額、可觀察份額及賠率變化只能作公開市場熱度代理，不能證明有單一大額投注或知道投注者身份。來源狀態：<span class="data-chip warn">${esc(context.status || "unavailable")}</span></p>
+      <div class="blocked">${serviceEligible ? "合法賠率來源只有固定公開投注頁。頁面若只返回 SPA 空殼，就保持 unavailable，不會改用 App 私人接口。已核對的賠率可使用下方 CSV／JSON 手動匯入。" : importEligible ? "合法賠率來源為公開投注頁；由於馬會公開頁為 SPA 空殼，請直接於下方「快速貼上／批次錄入賠率」或匯入 CSV／JSON，即可建立本機多時間點賠率走勢。" : pdfOnlyMessage}</div>
+      <div class="blocked">直播串流不在合法資料範圍：App 只接收由呼叫方傳入的 videoUrl，本項目不會抓取、轉載或播放直播。</div>
+      ${contextProgress}${state.contextSync.error ? `<div class="form-error" role="alert">${esc(state.contextSync.error)}</div>` : ""}
+      <div class="table-wrap"><table><thead><tr><th>場次</th><th>馬匹</th><th>最新獨贏</th><th>最新位置</th><th>截止時間</th><th>狀態</th><th>本次顯示快照</th></tr></thead><tbody>${quoteRows || '<tr><td colspan="7">目前沒有已匯入賠率；不會把缺失轉成 0。</td></tr>'}</tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>彩池</th><th>狀態</th><th>代理分數</th><th>可觀察份額</th><th>賠率變化</th><th>限制</th></tr></thead><tbody>${marketRows || '<tr><td colspan="6">目前沒有獲批准的市場快照；不會把缺失轉成 0，也不會計算 EV／ROI。</td></tr>'}</tbody></table></div></section>
+      ${importPanel}<section class="panel"><div class="panel-head"><div><h3>歷史天氣資料</h3><p class="panel-note">HKO 日雨量、日平均氣溫、風速及相對濕度；整日統計只作歷史觀測。</p></div>${historicalAction}</div>${historicalJob?.status === "running" ? `<div class="sync-progress">已處理 ${historicalJob.completed || 0}／${historicalJob.total || 5} 個歷史資料源</div>` : ""}${state.historicalWeather.error ? `<div class="form-error">${esc(state.historicalWeather.error)}</div>` : ""}${historicalSummary}</section><div class="explain"><strong>來源版本</strong><br>資料截點 ${esc(data.source.capturedAt)}<br>PDF SHA-256：<code class="hash">${esc(data.source.sha256)}</code><br>市場時間線：${esc(context.timelineStatus || "unavailable")}；未有多個實際時間快照時不補造開盤至臨場變化。<br>天氣狀態：${esc(weatherStatus)}；current weather 不會改寫歷史賽前 ranking-v1。</div>`;
+  }
+  function toTicketMarketSnapshots(plan) {
+    // Strictly preserves TicketEngine's price-quote-v1 & ["official", "manual_verified"] gate.
+    const rawSnaps = Array.isArray(marketContext().snapshots) ? marketContext().snapshots : [];
+    const raceNos = plan.legs.map((l) => l.raceNo);
+    const matched = rawSnaps.filter((s) => s.meetingId === meetingId && s.pool === plan.poolCode && raceNos.includes(s.raceNo));
+    if (!matched.length) return [];
+    const latestAsOf = matched.reduce((acc, s) => (Date.parse(s.asOf || "") > Date.parse(acc || "") ? s.asOf : acc), "");
+    const byKey = {};
+    for (const s of matched) {
+      const q = s.quote?.value?.value;
+      const qStatus = s.quote?.value?.status || "estimated";
+      if (!Number.isFinite(q) || q < 1) continue;
+      // Preserve real verification status ("estimated" stays "estimated" and is safely rejected by simulate())
+      byKey[s.selectionKey] = {
+        version: "price-quote-v1",
+        currency: "HKD",
+        includesStake: true,
+        semantics: "dividend_per_base_stake",
+        baseStakeCents: 1000,
+        dividendCents: Math.round(q * 1000),
+        value: { value: q, status: qStatus },
+      };
+    }
+    return [{
+      id: `adapted-${meetingId}-${plan.poolCode}-${raceNos.join("-")}`,
+      status: "open",
+      asOf: latestAsOf || new Date().toISOString(),
+      scope: { meetingId, raceNos, poolCode: plan.poolCode },
+      quotes: byKey,
+    }];
+  }
+
+  function renderTickets() {
+    const ticket = window.TicketEngine;
+    if (!ticket) return invalid("本機彩池引擎未載入。");
+    const def = ticket.getPoolDefinition(state.pool);
+    const draftValue = (name, fallback) => esc(state.ticketValues[name] ?? fallback);
+    const poolNames = { WIN: "獨贏", PLA: "位置", QIN: "連贏", QPL: "位置 Q", FCT: "二重彩", TCE: "三重彩", TRI: "單 T", FF: "四連環", QTT: "四重彩", DBL: "孖寶", TBL: "三寶", DT: "孖 T", TT: "三 T", SixUP: "六環彩" };
+    const plan = state.plan;
+    let simNotice = "資料不足：沒有市場快照及校準機率。此清單只作組合／預算試算，不是可提交或可匯出的投注方案；EV 與回報未知。";
+    if (plan && typeof ticket.simulate === "function") {
+      try {
+        const sim = ticket.simulate(plan, { marketSnapshots: toTicketMarketSnapshots(plan), probabilities: {} });
+        if (sim?.status === "simulated") {
+          simNotice = `研究模擬狀態：${sim.status} · 模擬預期毛回報 ${money(sim.expectedGrossReturnCents)}（僅供離線研究，不構成下注建議）。`;
+        } else {
+          simNotice = `模擬閘門狀態：${sim?.status || "insufficient_data"}（${sim?.reason || "需 official / manual_verified 報價與已校準聯合機率，未繞過安全閘門"}）。此清單只作組合／預算試算。`;
+        }
+      } catch {
+        simNotice = "模擬閘門未開啟：需經核實之 price-quote-v1 市場報價與已校準機率，此清單僅作組合／預算試算。";
+      }
+    }
+    const preview = plan ? `<section class="panel ticket-preview" aria-label="注項試算結果"><div class="panel-head"><div><h3>${plan.expandedLineCount} 個原子選項</h3><p class="panel-note">每行 ${money(plan.lines[0].stakeCents)} · 純研究組合</p></div><strong>${money(plan.totalStakeCents)}</strong></div>
+      <div class="notice">${esc(simNotice)}</div>
+      <div class="table-wrap"><table><thead><tr><th>行</th><th>選項${def.orderWithinLeg === "ordered" ? "（名次有序）" : "（無序）"}</th><th>金額</th><th>識別碼（SHA-256）</th></tr></thead><tbody>${plan.lines.slice(0, 100).map((line, i) => `<tr><td>${i + 1}</td><td>${line.selection.legs.map((leg) => `R${leg.raceNo}: ${leg.slots.map((slot) => slot.horseNo).join(def.orderWithinLeg === "ordered" ? " → " : " + ")}`).join(" / ")}</td><td>${money(line.stakeCents)}</td><td><code title="${esc(line.selectionKey)}">${esc(line.selectionKey.slice(0, 19))}…</code></td></tr>`).join("")}</tbody></table></div>
+      <p class="footnote panel-padding">${plan.lines.length > 100 ? "畫面只顯示首 100 行；總數及總額涵蓋全部選項。" : "每行有獨立選項識別碼，可供未來正式派彩回查。"} 不包含官方最小投注單位或跨場開售安排的認證。</p></section>` : "";
+    return `${heading("PAPER TICKETS", "只在本機，試算組合", "只生成研究草稿；不登入、不提交真實投注。")}
+      <div class="ticket-layout"><section class="panel"><div class="analysis-body"><form id="ticket-form">
+      <label class="form-field">彩池<select class="select" id="ticket-pool" name="pool">${ticket.registry.map((p) => `<option value="${p.canonicalCode}" ${p.canonicalCode === state.pool ? "selected" : ""} ${p.supportStatus !== "supported" ? "disabled" : ""}>${poolNames[p.canonicalCode]} ${p.canonicalCode}${p.supportStatus !== "supported" ? " · 需人工確認" : ""}</option>`).join("")}</select></label>
+      <p class="panel-note">${def.raceLegCount} 腿 · 每腿 ${def.selectionSlotsPerLeg.join("／")} 匹 · ${def.orderWithinLeg === "ordered" ? "名次有序；所有排列" : "無序組合"}。膽馬必須入選，但不固定名次。</p>
+      ${def.selectionSlotsPerLeg.map((slots, i) => `<fieldset class="ticket-leg"><legend>第 ${i + 1} 腿 · 選 ${slots} 匹</legend>
+        <label class="form-field">場次<select name="race-${i}" class="select">${data.races.map((r) => `<option value="${r.no}" ${r.no === Number(state.ticketValues[`race-${i}`] ?? i + 1) ? "selected" : ""}>第 ${r.no} 場 · ${r.distance}m</option>`).join("")}</select></label>
+        <label class="form-field">選馬／拖腳馬號（逗號分隔）<input name="horses-${i}" class="select" value="${draftValue(`horses-${i}`, slots === 4 ? "1,2,3,4" : "1,2,3")}" inputmode="numeric" autocomplete="off" required></label>
+        ${slots > 1 ? `<label class="form-field">膽馬（可留空；拖腳欄位不要再填膽馬）<input name="bankers-${i}" class="select" value="${draftValue(`bankers-${i}`, "")}" placeholder="例如：2" inputmode="numeric" autocomplete="off"></label>` : ""}
+      </fieldset>`).join("")}
+      <div class="form-columns"><label class="form-field">每單位研究注額（HK$）<input name="stake" class="select" type="number" value="${draftValue("stake", "10")}" min=".01" max="1000000" step=".01" required></label><label class="form-field">每行單位數<input name="units" class="select" type="number" value="${draftValue("units", "1")}" min="1" max="1000" step="1" required></label><label class="form-field">預算硬上限（HK$）<input name="budget" class="select" type="number" value="${draftValue("budget", "1000")}" min=".01" max="1000000" step=".01" required></label></div>
+      <button class="primary-btn" type="submit" ${state.ticketBusy ? "disabled" : ""}>${state.ticketBusy ? "正在計算…" : "試算組合與總額"}</button><p id="ticket-error" class="form-error" role="alert">${esc(state.ticketError || "")}</p>
+      </form><div class="blocked">跨場次腿序由你指定，只作數學試算，不宣稱是馬會正式開售安排。系統最多展開 10,000 行，超出預算或重複馬號即拒絕。</div></div></section>
+      <aside><div class="explain"><strong>四連環與四重彩有甚麼分別？</strong><br>四匹指定馬：四連環 FF 只有 1 個無序組合；四重彩 QTT 有 24 個有序排列。總額也會跟隨選項數量改變。</div><div class="explain">工作台會按同場研究分數分配 HK$100 參考注額；此處仍按你輸入的彩池預算試算。</div></aside></div>${preview}`;
+  }
+  function postraceStatusLabel(status) {
+    return ({
+      complete: "全部更新完成", partial: "部分更新", failed: "更新失敗",
+      running: "正在更新", idle: "尚未更新", updated: "已更新",
+      failed_race: "本場失敗", not_attempted: "未嘗試", retained: "沿用舊快照",
+    })[status] || status || "未知";
+  }
+  function postraceStatusClass(status) {
+    return ["complete", "updated"].includes(status) ? "" : "warn";
+  }
+  function resultHorseName(race, horseNo) {
+    return race?.entries.find((entry) => Number(entry.no) === Number(horseNo))?.name || `馬號 ${horseNo}`;
+  }
+  function reviewRaceMetrics(race, record) {
+    const result = record?.resultSnapshot;
+    if (!result || !window.ReviewEngine) return null;
+    const analysis = analyze(race);
+    const predictions = analysis.allResults
+      .filter((item) => Number.isInteger(item.rank))
+      .map((item) => ({ horseNo: item.entry.no, relativeRank: item.rank, withdrawn: false }));
+    const top = window.ReviewEngine.metric("top_k_hit", [{ predictions, result }]);
+    const spearman = window.ReviewEngine.metric("spearman_rank", [{ predictions, result }]);
+    return { top, spearman };
+  }
+  function renderRacePostrace(race, record, statusRow) {
+    const result = record?.resultSnapshot;
+    const metrics = record ? reviewRaceMetrics(race, record) : null;
+    const placings = [...(result?.placings || [])].sort((a, b) => a.position - b.position);
+    const rows = placings.length
+      ? placings.slice(0, 4).map((placing) => `<span class="result-place"><b>${esc(placing.position)}</b>${esc(resultHorseName(race, placing.horseNo))} <small>(${esc(placing.horseNo)})</small></span>`).join("")
+      : '<span class="panel-note">尚未有可顯示名次。</span>';
+    const dividendRows = record?.dividendRows || [];
+    const dividends = dividendRows.filter((row) => row.status !== "unavailable");
+    const payoutRows = dividends.length
+      ? dividends.map((row) => {
+        const detailsOnly = row.status === "details_only" || row.rawDividend === "詳情";
+        const amount = detailsOnly ? "官方僅列詳情，未列金額"
+          : row.status === "reported_unit" || !Number.isSafeInteger(row.dividendCents)
+            ? row.rawDividend || "未可用" : money(row.dividendCents);
+        return `<tr><td>${esc(row.poolLabel || row.pool || "未識別")}</td><td>${esc(row.combination || "—")}</td><td>${esc(amount)}</td></tr>`;
+      }).join("")
+      : `<tr><td colspan="3">${dividendRows.length ? "原始派彩列未能正規化為可結算快照；請查看來源及警告。" : "尚未有官方派彩資料。"}</td></tr>`;
+    const metricText = metrics
+      ? `<div class="review-metrics"><span>事後重算 Top-3：${metrics.top.denominator ? (metrics.top.value ? "命中" : "未命中") : "不適用"}</span><span>Spearman：${Number.isFinite(metrics.spearman.value) ? metrics.spearman.value.toFixed(3) : "不適用"}</span></div>`
+      : "";
+    const errorText = statusRow?.error ? `<p class="form-error">${esc(statusRow.error.message || statusRow.error)}</p>` : "";
+    // Older saved snapshots recorded the official "details" label as a parse warning.
+    const warnings = (record?.warnings || []).filter((warning) => warning !== "未能解析派彩金額：詳情");
+    return `<article class="panel review-race">
+      <div class="panel-head"><div><h3>第 ${race.no} 場 · ${esc(race.name)}</h3><p class="panel-note">${esc(race.time)} · ${esc(race.className)}</p></div><span class="data-chip ${postraceStatusClass(statusRow?.status)}">${esc(postraceStatusLabel(statusRow?.status || (record ? "updated" : "idle")))}</span></div>
+      <div class="analysis-body"><div class="result-order">${rows}</div>${metricText}${errorText}
+      <details class="payout-details"><summary>官方派彩列（${dividends.length || dividendRows.length}）</summary><div class="table-wrap"><table><thead><tr><th>彩池</th><th>組合</th><th>官方金額</th></tr></thead><tbody>${payoutRows}</tbody></table></div></details>
+      ${warnings.length ? `<div class="blocked">${warnings.map(esc).join("<br>")}</div>` : ""}</div>
+    </article>`;
+  }
+  function renderReview() {
+    const snapshot = state.postrace.snapshot;
+    const job = state.postrace.job;
+    const status = snapshot?.status || job?.status || "idle";
+    const statuses = new Map((snapshot?.raceStatuses || []).map((item) => [item.raceNo, item]));
+    const records = new Map((snapshot?.races || []).map((item) => [item.raceNo, item]));
+    const progress = job?.status === "running"
+      ? `<div class="sync-progress" role="status">已處理 ${job.completed || 0}／${job.total || data.races.length} 場${job.currentRace ? ` · 目前第 ${job.currentRace} 場` : ""}</div>`
+      : "";
+    const action = !serviceEligible
+      ? `<button class="ghost-btn" data-action="sync-postrace" disabled>此賽日未提供同步</button>`
+      : localServiceMode()
+      ? `<button class="primary-btn" data-action="sync-postrace" ${job?.status === "running" ? "disabled" : ""}>${job?.status === "running" ? "正在更新…" : "更新賽果及派彩"}</button>`
+      : `<button class="ghost-btn" data-action="sync-postrace">啟動本機服務後更新</button>`;
+    const intro = snapshot
+      ? `最後處理：${esc(snapshot.updatedAt || "—")} · 狀態：${esc(postraceStatusLabel(status))}`
+      : serviceEligible ? "尚未有本地賽果快照；按鈕只在 loopback 本機服務模式下啟用網路讀取。" : pdfOnlyMessage;
+    return `${heading("POST-RACE REVIEW", "讓結果能夠回查", intro)}
+      <section class="panel review-control"><div class="panel-head"><div><h3>賽果及派彩同步</h3><p class="panel-note">${serviceEligible ? `固定讀取 ${esc(meetingDate)} ${esc(venue)} R1–R${data.races.length}；不登入、不帶 Cookie、不自動重試。` : pdfOnlyMessage}</p></div>${action}</div><div class="analysis-body">
+      ${progress}${state.postrace.error ? `<div class="form-error" role="alert">${esc(state.postrace.error)}</div>` : ""}
+      <div class="blocked">官方賽果可作研究回查；派彩原文會保留在本機。基本投注單位、是否包含本金及跨場彩池語義尚未獨立核實，所以不會自動結算 ROI、EV 或淨收益。</div>
+      ${importEligible ? `<div class="postrace-guide"><strong>如何取得 ${esc(meetingDate)} 官方賽果與派彩？</strong><br>
+        1. <strong>方法一（推薦 · 終端一鍵抓取並支援離線檢視）</strong>：於本機終端執行 <code>node scripts/fetch-postrace.cjs --date ${esc(meetingDate)} --venue ${esc(data.source.venueCode || "HV")}</code>，系統會逐場讀取馬會公開賽果頁並自動生成 <code>assets/data/postrace-${esc(meetingDate)}.js</code>，完成後重新整理此頁即可檢視名次、派彩與 Top-3／Spearman 覆盤。<br>
+        2. <strong>方法二（併入歷史 256 場回測庫並重新校準）</strong>：抓完賽果後執行 <code>python3 scripts/rebuild-official-db.py &amp;&amp; python3 research_py/train_and_calibrate.py &amp;&amp; node scripts/build-model-assets.cjs</code> 即可將新賽日納入模型校準。</div>` : ""}
+      ${serviceEligible && !localServiceMode() ? '<p class="footnote">目前為離線模式。請雙擊「啟動賽馬研究.command」，再在 localhost 頁面按更新；此頁不會直接出網路請求。</p>' : ""}</div></section>
+      ${renderReviewTrend(records)}
+      <section class="review-grid">${data.races.map((race) => renderRacePostrace(race, records.get(race.no), statuses.get(race.no))).join("")}</section>
+      <section class="panel"><div class="analysis-body"><h3>正式評估指標狀態</h3><p class="race-subtitle">${esc(researchNotice())} 研究排名可供回查，但不能宣稱為時間外準確率。</p><div class="blocked">Top-3 與 Spearman 只在有合資格正式結果時作描述性回查；Brier、Log Loss、ROI 及 EV 仍封鎖，因為目前沒有鎖定機率、經核實派彩單位和可結算的市場快照。</div><div class="blocked">HKJC App 的 Hermes bytecode 96 可離線載入，但缺少 Android native bridge 即停止。字串表只確認功能名稱，不會由此取得賠率；登入、直播、私人接口及投注流程不會接入。</div></div></section>`;
+  }
+  function invalid(message) { return `<div class="notice">${esc(message)}</div>${renderOverview()}`; }
+  function render() {
+    if (window.MeetingSelector?.ensureSelection()) return;
+    if (dialog.open) dialog.close();
+    const r = route(), race = currentRace();
+    let content;
+    if (race) content = renderRace(race);
+    else if (r.path === home) content = renderOverview();
+    else if (r.path === "/compare") content = renderCompare();
+    else if (r.path === "/markets") content = renderMarkets();
+    else if (r.path === "/research/tickets") content = renderTickets();
+    else if (r.path === "/research/review") content = renderReview();
+    else content = invalid("這個連結不存在，已顯示賽日總覽。");
+    const focusId = state.focusAfterRender || document.activeElement?.id;
+    root.innerHTML = nav() + retrospectiveBanner() + content;
+    if (focusId) document.getElementById(focusId)?.focus();
+    state.focusAfterRender = "";
+    if (state.notice) document.getElementById("live-status").textContent = state.notice;
+    document.title = `${race ? `第 ${race.no} 場 · ` : ""}${meetingDate} ${venue} · 谷研`;
+    document.getElementById("meeting-meta").textContent = `${venue} · ${data.races.length} 場`;
+    document.getElementById("source-footer").textContent = `資料截點：${data.source.capturedAt} · 來源：${data.source.file}`;
+  }
+  root.addEventListener("change", (event) => {
+    const race = currentRace(), target = event.target;
+    if (target.id === "ticket-pool") {
+      state.pool = target.value; state.plan = null; state.ticketError = "";
+      state.ticketRevision++; state.ticketBusy = false; state.ticketValues = {}; render();
+    }
+    if (target.closest("#ticket-form") && target.id !== "ticket-pool") {
+      state.ticketRevision++;
+      state.ticketValues[target.name] = target.value;
+      state.plan = null;
+      document.querySelector(".ticket-preview")?.remove();
+    }
+    if (target.id === "advice-split") {
+      state.adviceSplit = target.value;
+      state.focusAfterRender = "advice-split";
+      render();
+    }
+    if (target.id === "kelly-pool") {
+      state.kelly.pool = target.value;
+      state.focusAfterRender = "kelly-pool";
+      render();
+    }
+    if (target.id === "kelly-bankroll") {
+      const val = Math.max(100, Math.round(Number(target.value) || 10000));
+      state.kelly.bankroll = val;
+      state.focusAfterRender = "kelly-bankroll";
+      render();
+    }
+    if (target.id === "kelly-fraction") {
+      state.kelly.fraction = Number(target.value) || 0.25;
+      state.focusAfterRender = "kelly-fraction";
+      render();
+    }
+    if (target.id === "kelly-min-edge") {
+      state.kelly.minEdge = Number(target.value);
+      state.focusAfterRender = "kelly-min-edge";
+      render();
+    }
+    if (target.id === "kelly-max-race") {
+      state.kelly.maxRace = Number(target.value) || 0.05;
+      state.focusAfterRender = "kelly-max-race";
+      render();
+    }
+    if (target.classList.contains("style-select") && race) {
+      const id = target.dataset.id;
+      if (id) {
+        const nowIso = new Date().toISOString();
+        if (target.value) {
+          manualRunningStyles[id] = { value: target.value, reviewAction: "user_overridden", reviewedAt: nowIso };
+        } else {
+          delete manualRunningStyles[id];
+        }
+        try {
+          if (Object.keys(manualRunningStyles).length) {
+            localStorage.setItem(styleStorageKey, JSON.stringify({
+              baseAssetSha256: data.source?.sha256 || "",
+              draftUpdatedAt: nowIso,
+              styles: manualRunningStyles,
+            }));
+          } else {
+            localStorage.removeItem(styleStorageKey);
+          }
+        } catch { storageRestricted = true; }
+        render();
+        notify(target.value ? "已記錄人工覆核跑法；切換步速情境時將套用調整。" : "已清除該馬人工覆核跑法。");
+      }
+      return;
+    }
+    if (target.id === "sort-select" && race) {
+      state.focusAfterRender = "sort-select";
+      goto(paramsUrl(racePath(race), { sort: target.value }));
+    }
+    if (target.id === "scenario-select" && race) {
+      state.focusAfterRender = "scenario-select";
+      goto(paramsUrl(racePath(race), { scenario: target.value }));
+    }
+    if (target.id === "race-wet-only") {
+      state.raceWetOnly = Boolean(target.checked);
+      state.focusAfterRender = "race-wet-only";
+      render();
+    }
+    if (target.id === "wet-filter-surface") {
+      state.wetFinder.surface = target.value;
+      state.focusAfterRender = "wet-filter-surface";
+      render();
+    }
+    if (target.id === "wet-filter-race") {
+      state.wetFinder.raceNo = target.value;
+      state.focusAfterRender = "wet-filter-race";
+      render();
+    }
+    if (target.id === "wet-filter-placed") {
+      state.wetFinder.placedOnly = Boolean(target.checked);
+      state.focusAfterRender = "wet-filter-placed";
+      render();
+    }
+    if (target.id === "wet-filter-venue") {
+      state.wetFinder.sameVenue = Boolean(target.checked);
+      state.focusAfterRender = "wet-filter-venue";
+      render();
+    }
+    if (target.id === "wet-filter-distance") {
+      state.wetFinder.sameDistance = Boolean(target.checked);
+      state.focusAfterRender = "wet-filter-distance";
+      render();
+    }
+    if (target.id === "weather-scenario" && race) {
+      state.weatherScenario = target.value;
+      state.focusAfterRender = "weather-scenario";
+      render();
+    }
+    if (target.classList.contains("compare-check") && race) {
+      let selected = [...(state.compare.get(race.no) || [])];
+      if (target.checked && selected.length === 4) {
+        target.checked = false; notify("最多只可比較 4 匹馬。"); return;
+      }
+      selected = target.checked ? [...selected, target.dataset.id] : selected.filter((id) => id !== target.dataset.id);
+      state.compare.set(race.no, selected);
+      location.hash = paramsUrl(racePath(race), { entries: selected.join(","), scenario: scenario(), sort: route().params.get("sort") || "score" });
+      document.getElementById("compare-count").textContent = `已選 ${selected.length}／4 匹`;
+      document.getElementById("compare-button").disabled = selected.length < 2;
+    }
+  });
+  root.addEventListener("input", (event) => {
+    const target = event.target;
+    if (target.id === "advice-bankroll") {
+      const bankroll = adviceBankrollValue(target.value);
+      if (bankroll == null || bankroll === state.adviceBankroll) return;
+      state.adviceBankroll = bankroll;
+      state.focusAfterRender = "advice-bankroll";
+      render();
+      return;
+    }
+    if (target.classList.contains("advice-percent")) {
+      const percent = Number(target.value);
+      if (!Number.isInteger(percent) || percent < 0 || percent > 100) return;
+      state.adviceCustomDraft = { ...state.adviceCustomDraft, [target.dataset.pool]: percent };
+      const total = Object.values(state.adviceCustomDraft).reduce((sum, value) => sum + value, 0);
+      if (total === 100) state.adviceCustomPercent = { ...state.adviceCustomDraft };
+      state.adviceSplit = "custom";
+      state.focusAfterRender = target.id;
+      render();
+      return;
+    }
+    if (target.closest("#ticket-form") && target.name) {
+      state.ticketValues[target.name] = target.value;
+      state.ticketRevision++;
+      state.plan = null;
+      document.querySelector(".ticket-preview")?.remove();
+    }
+  });
+  root.addEventListener("submit", (event) => {
+    if (event.target.id === "ticket-form") {
+      event.preventDefault();
+      void calculateTickets(event.target);
+      return;
+    }
+    if (event.target.id !== "weight-form") return;
+    event.preventDefault();
+    const input = new FormData(event.target);
+    const weights = Object.fromEntries(Object.keys(labels).map((key) => [key, Number(input.get(key))]));
+    try {
+      engine.normalizeWeights(weights); customWeights = weights;
+      let saved = true;
+      try { localStorage.setItem(weightsKey, JSON.stringify(weights)); } catch { saved = false; }
+      render(); notify(saved ? "自訂權重已套用並保存在本機；不代表模型獲得驗證。" : "自訂權重已套用，但瀏覽器未允許本機儲存，只在本次開啟期間保留。");
+    } catch (error) { notify(error.message); }
+  });
+  async function calculateTickets(form) {
+    if (state.ticketBusy) return;
+    const revision = ++state.ticketRevision;
+    const input = new FormData(form);
+    state.ticketValues = Object.fromEntries(input);
+    const parseHorses = (raw) => {
+      const text = String(raw || "").trim();
+      if (!text) return [];
+      if (!/^\d+(?:\s*[,，]\s*\d+)*$/.test(text)) throw new Error("馬號請用逗號分隔的正整數，例如 1,2,3。");
+      return text.split(/[,，]/).map(Number);
+    };
+    const cents = (name) => {
+      const raw = String(input.get(name) || "");
+      if (!/^\d+(?:\.\d{1,2})?$/.test(raw)) throw new Error("金額須為正數，最多兩位小數。");
+      const [dollars, fraction = ""] = raw.split(".");
+      const result = Number(dollars) * 100 + Number(fraction.padEnd(2, "0"));
+      if (!Number.isSafeInteger(result) || result <= 0) throw new Error("金額超出範圍或不是正數。");
+      return result;
+    };
+    try {
+      const ticket = window.TicketEngine, def = ticket.getPoolDefinition(input.get("pool"));
+      const legs = def.selectionSlotsPerLeg.map((_, i) => {
+        const race = data.races.find((r) => r.no === Number(input.get(`race-${i}`)));
+        if (!race) throw new Error("所選場次不存在。");
+        const selectedHorseNos = parseHorses(input.get(`horses-${i}`));
+        const bankers = parseHorses(input.get(`bankers-${i}`));
+        if ([...selectedHorseNos, ...bankers].some((no) => !race.entries.some((e) => e.no === no))) throw new Error("馬號不在該場正選名單內。");
+        return { raceId: rid(race), raceNo: race.no, selectedHorseNos, ...(bankers.length ? { bankers } : {}) };
+      });
+      state.ticketBusy = true; state.ticketError = "";
+      const button = form.querySelector('[type="submit"]');
+      button.disabled = true; button.textContent = "正在計算…";
+      const plan = await ticket.createPlan({
+        poolCode: def.canonicalCode, meetingId, legs,
+        stakePerUnitCents: cents("stake"), unitCount: Number(input.get("units")), budgetCents: cents("budget"),
+      });
+      if (revision !== state.ticketRevision) return;
+      state.plan = plan;
+      notify(`已試算 ${plan.expandedLineCount} 行，總額 ${money(plan.totalStakeCents)}；未提交投注。`);
+    } catch (error) {
+      const messages = {
+        BUDGET_EXCEEDED: "總額超出預算硬上限；請減少馬匹、排列或每注金額。",
+        DUPLICATE_HORSE: "馬號重複，請移除重複項。",
+        BANKER_FIELD_OVERLAP: "膽馬與拖腳馬不可重疊。",
+        TOO_MANY_BANKERS: "膽馬數目超過此彩池所需名次數。",
+        ZERO_EXPANSIONS: "選馬數目不足以填滿彩池名次。",
+        EXPANSION_CAP: "展開後超過 10,000 行，請縮小選馬範圍。",
+        DUPLICATE_RACE: "跨場次各腿不能選同一場。",
+      };
+      state.plan = null; state.ticketError = messages[error.code] || error.message;
+      notify(state.ticketError);
+    } finally {
+      state.ticketBusy = false;
+      if (route().path === "/research/tickets") render();
+    }
+  }
+  document.addEventListener("click", (event) => {
+    if (event.target.closest("[data-action='toggle-wet-finder']")) {
+      state.wetFinder.open = !state.wetFinder.open;
+      state.focusAfterRender = "toggle-wet-finder";
+      render();
+      return;
+    }
+    if (event.target.closest("[data-action='toggle-columns']")) {
+      state.raceColumnsExpanded = !state.raceColumnsExpanded;
+      state.focusAfterRender = "column-toggle";
+      render();
+      return;
+    }
+    const poolTab = event.target.closest("[data-advice-pool]");
+    if (poolTab) {
+      state.advicePool = poolTab.dataset.advicePool;
+      poolTab.id = `advice-tab-${poolTab.dataset.advicePool}`;
+      state.focusAfterRender = poolTab.id;
+      render();
+      return;
+    }
+    const target = event.target.closest("[data-action]");
+    if (!target) return;
+    const action = target.dataset.action;
+    const race = currentRace();
+    if (action === "toggle-race-info") {
+      state.raceInfoExpanded = !state.raceInfoExpanded;
+      render();
+      return;
+    }
+    if (action === "toggle-probability-legend") {
+      state.probabilityLegendOpen = !state.probabilityLegendOpen;
+      render();
+      return;
+    }
+    if (action === "toggle-badge-legend") {
+      state.badgeLegendOpen = !state.badgeLegendOpen;
+      render();
+      return;
+    }
+    if (action === "toggle-runner-drawer") {
+      const id = target.dataset.id;
+      if (id) {
+        if (state.expandedRunners.has(id)) state.expandedRunners.delete(id);
+        else state.expandedRunners.add(id);
+        render();
+      }
+      return;
+    }
+    if (action === "select-breakdown") {
+      state.selectedBreakdownKey = target.dataset.id || "";
+      render();
+      return;
+    }
+    if (action === "home") {
+      event.preventDefault();
+      goto(home);
+    }
+    if (action === "horse") {
+      const selected = data.races.find((r) => r.no === Number(target.dataset.race));
+      if (selected) showHorse(selected, target.dataset.horse);
+    }
+    if (action === "person") {
+      if (target.dataset.role && target.dataset.name) showPerson(target.dataset.role, target.dataset.name);
+    }
+    if (action === "owner-modal") {
+      if (target.dataset.name) showGroupModal("owner", target.dataset.name);
+    }
+    if (action === "stable-modal") {
+      if (target.dataset.name) showGroupModal("stable", target.dataset.name);
+    }
+    if (action === "trial-modal") {
+      const selected = data.races.find((r) => r.no === Number(target.dataset.race));
+      if (selected) showTrials(selected, target.dataset.horse);
+    }
+    if (action === "close-dialog") dialog.close();
+    if (action === "reset-weights") {
+      customWeights = { ...baseWeights };
+      try { localStorage.removeItem(weightsKey); } catch { /* Optional local persistence. */ }
+      render(); notify("已恢復 ranking-v1 預設權重。");
+    }
+    if (action === "sync-postrace") void syncPostrace();
+    if (action === "sync-context") void syncContext();
+    if (action === "import-context") void importContextFiles();
+    if (action === "quick-import-odds") void quickImportOdds(false);
+    if (action === "sync-historical-weather") void syncHistoricalWeather();
+    if (action === "compare" && race) {
+      const ids = state.compare.get(race.no) || [];
+      if (ids.length >= 2 && ids.length <= 4) goto(`/compare?${new URLSearchParams({ meetingId, raceNo: race.no, entries: ids.join(","), scenario: scenario(), return: paramsUrl(racePath(race), { entries: ids.join(","), scenario: scenario(), sort: route().params.get("sort") || "score" }) })}`);
+    }
+    if (action === "export-running-styles") {
+      const payload = {
+        schemaVersion: "running-style-review-v1",
+        meetingDate,
+        meetingId,
+        baseAssetSha256: data.source?.sha256 || "",
+        exportedAt: new Date().toISOString(),
+        styles: manualRunningStyles,
+      };
+      download(`running-style-review-${meetingDate}.json`, JSON.stringify(payload, null, 2));
+      notify(`已匯出 ${Object.keys(manualRunningStyles).length} 匹人工跑法覆核包；可用 node scripts/apply-manual-review.cjs 寫回。`);
+      return;
+    }
+    if (action === "export-analysis" && race) {
+      const a = analyze(race);
+      const generatedAt = new Date().toISOString();
+      const out = {
+        schemaVersion: "local-research-run-v1", meetingId, raceId: rid(race), generatedAt,
+        asOf: data.source.capturedAt, sourcePdfHash: data.source.sha256,
+        retrospective: data.source.retrospective, lockedBeforeRace: false, modelVersion: a.modelVersion,
+        featureSetVersion: a.featureSetVersion, weights: a.weights, scenario: a.scenario,
+        scenarioVersion: a.scenarioVersion, probabilityStatus: a.probabilityStatus,
+        results: a.allResults.map((item) => ({
+          entrySnapshotId: eid(race, item.entry), horseNo: item.entry.no, name: item.entry.name,
+          score: item.score, rank: item.rank, percentile: item.percentile,
+          baselineScore: item.baselineScore, baselineRank: item.baselineRank,
+          scenarioScore: item.scenarioScore, scenarioRank: item.scenarioRank,
+          observedWeight: item.observedWeight, missingFeatures: item.missingFeatures,
+          contributions: item.contributions,
+          featureProvenance: Object.fromEntries(Object.entries(item.features).filter(([key]) => key in labels).map(([key, feature]) => [key, {
+            status: feature.status, note: feature.note, sampleSize: feature.sampleSize, scope: feature.scope, sourceRefs: feature.sourceRefs,
+          }])),
+        })),
+        warnings: [researchNotice(), ...a.warnings],
+      };
+      download(`research-${meetingDate}-r${race.no}.json`, JSON.stringify(out, null, 2));
+    }
+  });
+  dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
+  dialog.addEventListener("close", () => { if (dialogTrigger?.isConnected) dialogTrigger.focus(); });
+  window.addEventListener("hashchange", render);
+  window.HORSE_RACING_RANKING = { weights: engine.WEIGHTS, analyze: engine.analyze };
+  window.reviewComparisonForTest = reviewComparisonForTest;
+  render();
+  void initPostrace();
+})();
