@@ -1031,7 +1031,10 @@
 
     const modelShort = model.modelKey === "v8" ? "V8" : "V7";
     const switcher = model.availableModels.length > 1
-      ? `<div class="model-switch" role="group" aria-label="模型版本切換">${model.availableModels.map((k) => `<button type="button" class="model-switch-btn ${k === model.modelKey ? "active" : ""}" data-action="switch-model" data-model="${k}" aria-pressed="${k === model.modelKey}">${k.toUpperCase()}${k === "v8" ? " · 2.1547" : " · 2.1628"}</button>`).join("")}</div>`
+      ? `<div class="model-switch" role="group" aria-label="模型版本切換">${model.availableModels.map((k) => {
+          const ll = model.modelLossByKey?.[k] ?? (k === "v8" ? 2.1515 : 2.1628);
+          return `<button type="button" class="model-switch-btn ${k === model.modelKey ? "active" : ""}" data-action="switch-model" data-model="${k}" aria-pressed="${k === model.modelKey}">${k.toUpperCase()} · ${ll.toFixed(4)}</button>`;
+        }).join("")}</div>`
       : "";
     const quoteTimes = Object.values(latestQuotes).map((q) => Date.parse(q?.asOf || "")).filter(Number.isFinite);
     const freshText = quoteTimes.length
@@ -1048,7 +1051,7 @@
       : (summary.status === "guarded_hold" || summary.status === "hold") ? "hold"
       : "no-odds";
     const verdictHtml = summary.mode === "flat_ref"
-      ? `<div class="advice-verdict ${verdictClass}"><strong>⚖️ 模型平注研究模式（不依賴高冷分歧 Edge）</strong><span>2,543 場實證顯示 ${esc(modelShort)} 首選與 Top-6 QIN 具穩定預測提升（WIN Top-1 +2.87% lift）；下表列出建議對焦馬匹及貼近合理賠率。</span></div>`
+      ? `<div class="advice-verdict ${verdictClass}"><strong>⚖️ 模型平注研究模式（不依賴高冷分歧 Edge）</strong><span>2,543 場實證顯示 ${esc(modelShort)} 首選平注表現顯著優於 17.5% 抽水基準（WIN Top-1 勝率 26.9%、跑贏抽水 +4.05%）；下表列出建議對焦馬匹及合理賠率。</span></div>`
       : summary.status === "ready"
       ? `<div class="advice-verdict ${verdictClass}"><strong>🟢 本場具值博注項（${activeRows.length} 注 · 共 ${money(summary.activeStakeCents)}）</strong><span>佔本金 ${(summary.activeExposureFraction * 100).toFixed(2)}% · 理論預期 EV +${money(Math.round(summary.activeEvCents))}${summary.mode === "guarded" && longshotRows.length ? ` · 🛡️ 已自動護欄過濾 ${longshotRows.length} 注大冷分歧` : ""}${summary.mode === "kelly" && longshotRows.length ? ` · ⚠️ 含 ${longshotRows.length} 注大冷門分歧` : ""}</span></div>`
       : summary.status === "guarded_hold"
@@ -1176,7 +1179,7 @@
     }
 
     const modelFocusBox = `<div class="advice-model-picks">
-      <div class="advice-subhead"><strong>🎯 ${esc(modelShort)} 模型實力焦點（不受大冷門高 Edge 干擾）</strong><small>2,543 場實證：V8 首選平注勝率 26.7%（跑贏 17.5% 抽水 +2.9%）</small></div>
+      <div class="advice-subhead"><strong>🎯 ${esc(modelShort)} 模型實力焦點（不受大冷門高 Edge 干擾）</strong><small>2,543 場實證：V8 H12 首選平注勝率 26.9%（跑贏 17.5% 抽水 +4.05%）</small></div>
       <div class="advice-focus-grid">
         ${topWinEntries.map((x) => `<div class="advice-focus-item">
           <span class="advice-rank-pill">#${x.rank}</span>
@@ -1341,7 +1344,8 @@
           const sortDirection = sort === key ? (["draw", "no"].includes(key) ? "ascending" : "descending") : "";
           return `<th scope="col" data-column="${key}" data-sort-key="${key}"${sortDirection ? ` aria-sort="${sortDirection}"` : ""}${priorityColumns.has(key) ? " data-priority-column=\"true\"" : ""}${index < 2 ? ` class="sticky-col sticky-${index + 1}"` : ""}>${sortable ? `<button type="button" class="sort-button" data-action="sort-column" data-sort-key="${key}" aria-description="Sortable">${label}<span class="sort-indicator" aria-hidden="true"></span></button>` : label}</th>`;
         }).join("")}</tr></thead><tbody>
-        ${displayRows.map((item) => {
+        ${displayRows.map((item, runnerIdx) => {
+          const groupAlt = runnerIdx % 2 === 1 ? "runner-group-odd" : "runner-group-even";
           const e = item.entry;
           const rowId = eid(race, e);
           const no = engine.fact(e, "no"), name = engine.fact(e, "name"), draw = engine.fact(e, "draw"), weight = engine.fact(e, "weight"), rating = engine.fact(e, "rating"), form = engine.fact(e, "form");
@@ -1404,12 +1408,12 @@
           const modelLine = modelRow
             ? `<span class="racecard-model-line ${modelRank <= 3 ? "top" : ""}">${esc(activeModel.modelKey.toUpperCase())} #${modelRank} · ${(modelRow.pWin * 100).toFixed(1)}% (公允 ${(1 / Math.max(modelRow.pWin, 1e-6)).toFixed(1)})${modelEdge != null ? ` · <b class="${modelEdge >= state.kelly.minEdge ? "edge-pos" : ""}">${modelEdge >= 0 ? "+" : ""}${(modelEdge * 100).toFixed(0)}%</b>` : ""}</span>`
             : "";
-          const mainRow = `<tr class="runner-row-main ${badges.length ? "has-subrow" : ""}" data-runner-group="${esc(rowId)}"><td class="sticky-col sticky-1" data-column="select"><input type="checkbox" class="compare-check" data-id="${esc(rowId)}" aria-label="比較 ${esc(name)}" ${selection.includes(rowId) ? "checked" : ""}></td><td class="sticky-col sticky-2" data-column="horse"><button class="horse-link" data-action="horse" data-race="${race.no}" data-horse="${no}"><span class="horse-no">${esc(no)}</span> ${esc(name)}</button><span class="table-secondary"><button type="button" class="person-link" data-action="person" data-role="jockey" data-name="${esc(jName)}">${esc(jName)}</button> · <button type="button" class="person-link" data-action="person" data-role="trainer" data-name="${esc(tName)}">${esc(tName)}</button>${wetBadge ? ` · <em class="wet-tag">${esc(wetBadge)}</em>` : ""}</span></td><td data-column="draw" data-sort-value="${esc(draw)}">${esc(draw)}</td><td data-column="weight" data-sort-value="${esc(weight)}">${esc(weight)}</td><td data-column="rating" data-sort-value="${esc(rating)}">${esc(rating)}</td><td class="form" data-column="form" data-sort-value="${esc(form)}">${esc(form)}</td><td class="odds-cell" data-column="win" data-sort-value="${esc(Number(quotes[`WIN:${no}`]?.at(-1)?.quote?.value?.value ?? ""))}">${quoteCell("WIN")}</td><td class="odds-cell" data-column="place" data-sort-value="${esc(Number(quotes[`PLA:${no}`]?.at(-1)?.quote?.value?.value ?? ""))}">${quoteCell("PLA")}</td><td class="score-cell" data-column="score" data-sort-value="${esc(modelRow ? modelRow.pWin : (item.score ?? ""))}">${scoreText(item.score)}<span class="table-secondary">${item.rank ? `研究 #${item.rank}` : "資料不足"}${item.features.connections.visitingJockey ? " · 客串騎師" : ""}</span>${modelLine}</td><td data-column="weighting" data-sort-value="${esc(item.observedWeight ?? "")}"><span class="data-chip ${item.confidence !== "高" ? "warn" : ""}">${scoreText(item.observedWeight)}%</span></td></tr>`;
+          const mainRow = `<tr class="runner-row-main ${groupAlt} ${badges.length ? "has-subrow" : ""}" data-runner-group="${esc(rowId)}"><td class="sticky-col sticky-1" data-column="select"><input type="checkbox" class="compare-check" data-id="${esc(rowId)}" aria-label="比較 ${esc(name)}" ${selection.includes(rowId) ? "checked" : ""}></td><td class="sticky-col sticky-2" data-column="horse"><button class="horse-link" data-action="horse" data-race="${race.no}" data-horse="${no}"><span class="horse-no">${esc(no)}</span> ${esc(name)}</button><span class="table-secondary"><button type="button" class="person-link" data-action="person" data-role="jockey" data-name="${esc(jName)}">${esc(jName)}</button> · <button type="button" class="person-link" data-action="person" data-role="trainer" data-name="${esc(tName)}">${esc(tName)}</button>${wetBadge ? ` · <em class="wet-tag">${esc(wetBadge)}</em>` : ""}</span></td><td data-column="draw" data-sort-value="${esc(draw)}">${esc(draw)}</td><td data-column="weight" data-sort-value="${esc(weight)}">${esc(weight)}</td><td data-column="rating" data-sort-value="${esc(rating)}">${esc(rating)}</td><td class="form" data-column="form" data-sort-value="${esc(form)}">${esc(form)}</td><td class="odds-cell" data-column="win" data-sort-value="${esc(Number(quotes[`WIN:${no}`]?.at(-1)?.quote?.value?.value ?? ""))}">${quoteCell("WIN")}</td><td class="odds-cell" data-column="place" data-sort-value="${esc(Number(quotes[`PLA:${no}`]?.at(-1)?.quote?.value?.value ?? ""))}">${quoteCell("PLA")}</td><td class="score-cell" data-column="score" data-sort-value="${esc(modelRow ? modelRow.pWin : (item.score ?? ""))}">${scoreText(item.score)}<span class="table-secondary">${item.rank ? `研究 #${item.rank}` : "資料不足"}${item.features.connections.visitingJockey ? " · 客串騎師" : ""}</span>${modelLine}</td><td data-column="weighting" data-sort-value="${esc(item.observedWeight ?? "")}"><span class="data-chip ${item.confidence !== "高" ? "warn" : ""}">${scoreText(item.observedWeight)}%</span></td></tr>`;
           const recStyle = manualRunningStyles[rowId];
           const currentStyle = (typeof recStyle === "string" ? recStyle : recStyle?.value) || (e.features?.runningStyle?.status === "manual_verified" ? e.features.runningStyle.value : "");
           const styleSelect = `<select class="style-select" data-id="${esc(rowId)}" aria-label="${esc(name)} 跑法覆核">${[["", "跑法：未覆核"], ["front", "領放"], ["prominent", "前置"], ["midfield", "居中"], ["closer", "後上"]].map(([v, t]) => `<option value="${v}" ${currentStyle === v ? "selected" : ""}>${t}</option>`).join("")}</select>`;
-          const subRow = `<tr class="runner-row-sub" data-runner-group="${esc(rowId)}"><td colspan="10"><div class="badge-subrow">${badges.map((b) => `<span class="sig-badge ${esc(b.tone)}" title="${esc(b.title)}">${esc(b.text)}</span>`).join("")}${groupBtn}${trialBtn}${styleSelect}<button type="button" class="drawer-toggle-btn" data-action="toggle-runner-drawer" data-id="${esc(rowId)}" aria-expanded="${isDrawerOpen ? "true" : "false"}">${isDrawerOpen ? "收合上場 ▲" : "上場摘要 ▼"}</button></div></td></tr>`;
-          const drawerRow = `<tr class="inline-drawer-row" data-runner-group="${esc(rowId)}"${isDrawerOpen ? "" : " hidden"}><td colspan="10"><div class="inline-drawer-box">${twgDrawerHtml}${lastStart ? `<div class="inline-drawer-meta"><span><strong>上場：</strong>${esc(lastStart.date)} ${esc(venueLabel(lastStart.venue))} ${esc(lastStart.distanceM ? `${lastStart.distanceM}米` : "")}</span><span><strong>名次：</strong>${esc(lastStart.placing ?? "—")}/${esc(lastStart.fieldSize ?? "—")}</span><span><strong>負磅：</strong>${esc(lastStart.carriedWeightLb ?? "—")} 磅 · 檔位 ${esc(lastStart.draw ?? "—")}</span><span><strong>場地：</strong>${esc(lastStart.going)} · 時間 ${esc(lastStart.finishTime)} · 末段 ${esc(lastStart.sectionalTime)}</span></div>${lastStart.rawText ? `<div class="inline-drawer-raw">${esc(lastStart.rawText)}</div>` : ""}` : `<span>尚無上場近績紀錄。</span>`}</div></td></tr>`;
+          const subRow = `<tr class="runner-row-sub ${groupAlt}" data-runner-group="${esc(rowId)}"><td colspan="10"><div class="badge-subrow">${badges.map((b) => `<span class="sig-badge ${esc(b.tone)}" title="${esc(b.title)}">${esc(b.text)}</span>`).join("")}${groupBtn}${trialBtn}${styleSelect}<button type="button" class="drawer-toggle-btn" data-action="toggle-runner-drawer" data-id="${esc(rowId)}" aria-expanded="${isDrawerOpen ? "true" : "false"}">${isDrawerOpen ? "收合上場 ▲" : "上場摘要 ▼"}</button></div></td></tr>`;
+          const drawerRow = `<tr class="inline-drawer-row ${groupAlt}" data-runner-group="${esc(rowId)}"${isDrawerOpen ? "" : " hidden"}><td colspan="10"><div class="inline-drawer-box">${twgDrawerHtml}${lastStart ? `<div class="inline-drawer-meta"><span><strong>上場：</strong>${esc(lastStart.date)} ${esc(venueLabel(lastStart.venue))} ${esc(lastStart.distanceM ? `${lastStart.distanceM}米` : "")}</span><span><strong>名次：</strong>${esc(lastStart.placing ?? "—")}/${esc(lastStart.fieldSize ?? "—")}</span><span><strong>負磅：</strong>${esc(lastStart.carriedWeightLb ?? "—")} 磅 · 檔位 ${esc(lastStart.draw ?? "—")}</span><span><strong>場地：</strong>${esc(lastStart.going)} · 時間 ${esc(lastStart.finishTime)} · 末段 ${esc(lastStart.sectionalTime)}</span></div>${lastStart.rawText ? `<div class="inline-drawer-raw">${esc(lastStart.rawText)}</div>` : ""}` : `<span>尚無上場近績紀錄。</span>`}</div></td></tr>`;
           return mainRow + subRow + drawerRow;
         }).join("") || '<tr><td colspan="10">本場沒有符合篩選條件的濕地經驗馬匹。</td></tr>'}</tbody></table></div>
         <div class="panel-foot"><span id="compare-count">已選 ${selection.length}／4 匹</span><button class="ghost-btn column-toggle" id="column-toggle" type="button" data-action="toggle-columns" aria-expanded="${state.raceColumnsExpanded ? "true" : "false"}">${state.raceColumnsExpanded ? "收回其餘欄位" : "顯示其餘欄位"}</button><button class="primary-btn" id="compare-button" data-action="compare" ${selection.length < 2 ? "disabled" : ""}>並列比較 →</button></div>
@@ -1965,7 +1969,7 @@
     else if (v8.status === "validated") chosen = v8;
     else if (v7.status === "validated") chosen = v7;
     else chosen = v7.artifact ? v7 : v8;
-    return { ...chosen, availableModels };
+    return { ...chosen, availableModels, modelLossByKey: { v8: v8.oosWinLogLoss, v7: v7.oosWinLogLoss } };
   }
   function getV7ModelView(race) {
     return getActiveModelView(race);
@@ -2578,7 +2582,13 @@
       const result = Number.isFinite(aNum) && Number.isFinite(bNum) ? aNum - bNum : collator.compare(String(a), String(b));
       return direction === "ascending" ? result : -result;
     });
-    for (const group of ordered) for (const row of group) tbody.appendChild(row);
+    for (const [idx, group] of ordered.entries()) {
+      for (const row of group) {
+        row.classList.toggle("runner-group-odd", idx % 2 === 1);
+        row.classList.toggle("runner-group-even", idx % 2 === 0);
+        tbody.appendChild(row);
+      }
+    }
     for (const header of table.querySelectorAll("th[data-sort-key]")) header.removeAttribute("aria-sort");
     th?.setAttribute("aria-sort", direction);
     notify(`已按${th?.textContent?.trim() || key}${direction === "ascending" ? "遞增" : "遞減"}排序，共 ${groups.size} 匹。`);
@@ -2623,6 +2633,19 @@
   }
 
   document.addEventListener("click", (event) => {
+    const fontChoice = event.target.closest?.("[data-font-scale-choice]");
+    if (fontChoice) {
+      window.__setFontScale?.(fontChoice.dataset.fontScaleChoice);
+      fontChoice.closest?.("[popover]")?.hidePopover?.();
+      notify(`字級已切換為${fontChoice.dataset.fontScaleChoice === "large" ? "大字舒適" : "標準字級"}。`);
+      return;
+    }
+    if (event.target.closest?.("[data-action='toggle-font-scale']")) {
+      const next = document.documentElement?.dataset?.fontScale === "large" ? "normal" : "large";
+      window.__setFontScale?.(next);
+      notify(`字級已切換為${next === "large" ? "大字舒適" : "標準字級"}。`);
+      return;
+    }
     const themeChoice = event.target.closest?.("[data-theme-choice]");
     if (themeChoice) {
       window.__setColorScheme?.(themeChoice.dataset.themeChoice);
