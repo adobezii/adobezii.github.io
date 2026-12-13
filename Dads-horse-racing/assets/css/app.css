@@ -468,6 +468,14 @@ body {
 .prefs-popover p { margin: 6px 0 12px; color: var(--muted); font-size: 12px; }
 .prefs-options { display: flex; gap: 6px; flex-wrap: wrap; }
 .prefs-options .ghost-btn { min-height: 32px; font-size: 11px; }
+#badge-legend-popover {
+  inset: auto;
+  width: min(760px, calc(100vw - 24px));
+  max-height: min(70vh, 480px);
+  margin: 10px auto;
+  overflow: auto;
+  box-shadow: var(--shadow);
+}
 @container scroll-state((scrolled: bottom) and (scrollable: top)) {
   .topbar:not(:focus-within) { transform: translateY(calc(-100% + 8px)); opacity: .78; }
 }
