@@ -99,6 +99,13 @@
           await loadScript(`assets/data/sheet-${date}.js`);
         } catch { /* A meeting may have no local workbook; ranking remains usable. */ }
       }
+      if (meta.hasV8Prospective) {
+        try {
+          await loadScript(`assets/data/v8-prospective-${date}.js`);
+        } catch {
+          /* Optional V8 causal research overlay; UI falls back to V7 or fails closed. */
+        }
+      }
       if (meta.hasV7Prospective) {
         try {
           await loadScript(`assets/data/v7-prospective-${date}.js`);

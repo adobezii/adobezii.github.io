@@ -13,7 +13,9 @@ window.MEETINGS_MANIFEST = {
       "importEnabled": true,
       "hasPostrace": true,
       "hasContext": true,
-      "hasSheet": true
+      "hasSheet": true,
+      "hasV7Prospective": true,
+      "hasV8Prospective": true
     },
     {
       "date": "2026-10-25",
@@ -26,7 +28,9 @@ window.MEETINGS_MANIFEST = {
       "importEnabled": false,
       "hasPostrace": false,
       "hasContext": false,
-      "hasSheet": true
+      "hasSheet": true,
+      "hasV7Prospective": true,
+      "hasV8Prospective": true
     },
     {
       "date": "2026-12-09",
@@ -39,7 +43,9 @@ window.MEETINGS_MANIFEST = {
       "importEnabled": true,
       "hasPostrace": false,
       "hasContext": true,
-      "hasSheet": false
+      "hasSheet": false,
+      "hasV7Prospective": true,
+      "hasV8Prospective": true
     },
     {
       "date": "2026-12-13",
@@ -53,7 +59,8 @@ window.MEETINGS_MANIFEST = {
       "hasPostrace": false,
       "hasContext": true,
       "hasSheet": false,
-      "hasV7Prospective": true
+      "hasV7Prospective": true,
+      "hasV8Prospective": true
     }
   ]
 };

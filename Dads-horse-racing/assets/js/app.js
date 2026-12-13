@@ -31,6 +31,9 @@
     ticketError: "", ticketBusy: false, ticketRevision: 0, ticketValues: {},     focusAfterRender: "", raceColumnsExpanded: false,
     raceInfoExpanded: false,     badgeLegendOpen: false, probabilityLegendOpen: false, expandedRunners: new Set(), selectedBreakdownKey: "",
     analysisTab: "blend",
+    modelChoice: "auto",
+    adviceTab: "picks",
+    adviceMode: "guarded",
     adviceBankroll: 100, adviceSplit: "equal", advicePool: "WIN",
     kelly: { bankroll: 10000, fraction: 0.25, minEdge: 0.05, maxSingle: 0.02, maxRace: 0.05, pool: "WIN" },
     adviceCustomPercent: { WIN: 16, PLA: 14, QIN: 14, QPL: 14, FCT: 14, TCE: 14, TRI: 14 },
@@ -878,14 +881,43 @@
     const definition = ADVICE_POOLS.find(([code]) => code === pool);
     return adviceComboOption(rows, quotes, pool, definition[2], definition[3]);
   }
-  function renderBettingAdvice(race) {
-    const model = getV7ModelView(race);
-    const bankroll = Math.max(100, Math.round(Number(state.kelly.bankroll) || 10000));
-    const input = `<label class="advice-bankroll" for="advice-bankroll">研究本金 HK$<input id="advice-bankroll" type="number" inputmode="numeric" min="100" step="100" value="${bankroll}"></label>`;
-    if (model.status !== "validated") {
-      return `<section class="advice-card"><h4>投注建議 · V7</h4>${input}<div class="blocked">V7 當日推論不可用（${esc(model.reason || "missing_artifact")}）；不提供 heuristic 替代或注碼。</div></section>`;
+  function isLongshotAdviceOption(row, model) {
+    if (!row || row.pool === "QIN") return false;
+    const hno = String(row.key).split(":")[0];
+    const rank = model.rankByNo.get(hno) ?? 99;
+    return row.decimalOdds > 20 || rank > 4;
+  }
+  function formatAdviceCopyText(race, summary) {
+    const modelShort = summary.model.modelKey === "v8" ? "V8" : "V7";
+    const modeLabel = summary.mode === "kelly" ? "理論Kelly" : summary.mode === "flat_ref" ? "平注參考" : "主力護欄";
+    const head = `${meetingDate} ${venueLabel(race.venue)} R${race.no}｜${modelShort} (${modeLabel})`;
+    if (summary.status === "unready") return `${head}｜模型未就緒`;
+    if (summary.mode === "flat_ref") {
+      const topWin = summary.topWinEntries.slice(0, 2).map((x) => `#${x.no}${x.name}(${(x.pWin * 100).toFixed(1)}%)`).join("、");
+      const topQin = summary.model.topPairs.slice(0, 2).map((p) => `${p.horses[0]}×${p.horses[1]}`).join("、");
+      return `${head}｜WIN平注焦點 ${topWin}｜QIN焦點 ${topQin}`;
     }
-    const built = v7ModelOptions(race);
+    if (!summary.activeRows.length) {
+      return `${head}｜嚴控空倉 HK$0（最高Edge ${summary.maxEdge == null ? "未報價" : `${(summary.maxEdge * 100).toFixed(1)}%`}）`;
+    }
+    const items = summary.activeRows.map((row) => {
+      const tag = row.pool === "QIN" ? row.key.replace("-", "×") : `#${String(row.key).split(":")[0]}`;
+      return `${row.pool} ${tag} HK$${Math.round(row.stakeCents / 100)} (+${(row.edge * 100).toFixed(1)}%)`;
+    });
+    return `${head}｜共 HK$${Math.round(summary.activeStakeCents / 100)}｜${items.join(" · ")}`;
+  }
+  function computeRaceAdviceSummary(race, modeOverride = null) {
+    const model = getActiveModelView(race);
+    const mode = ["guarded", "kelly", "flat_ref"].includes(modeOverride || state.adviceMode)
+      ? (modeOverride || state.adviceMode) : "guarded";
+    const bankroll = Math.max(100, Math.round(Number(state.kelly.bankroll) || 10000));
+    const activeStarters = race.entries.filter((e) => e.entryStatus !== "withdrawn");
+    const entryByNo = new Map(activeStarters.map((e) => [String(engine.fact(e, "no")), e]));
+    const latestQuotes = latestMarketQuotes(race);
+    if (model.status !== "validated") {
+      return { status: "unready", mode, model, bankroll, entryByNo, latestQuotes, activeRows: [], activeStakeCents: 0, guardedRows: [], longshotRows: [], positiveRows: [], quotedRows: [], topWinEntries: [], crossPoolHorses: new Set(), hasOdds: false, maxEdge: null, copyText: `${meetingDate} R${race.no}｜模型未就緒` };
+    }
+    const built = v7ModelOptions(race, model);
     const alloc = window.KellyEngine?.allocateRace({
       bankrollCents: Math.round(bankroll * 100),
       calibrationStatus: "validated",
@@ -898,19 +930,285 @@
       },
       options: built.options,
     });
-    const modelHeader = `<div class="advice-model-meta"><span class="tag">${esc(model.modelVersion)}</span><span class="tag muted">cutoff ${esc(model.trainingCutoff)}</span><span class="tag muted">V7 research overlay</span></div>`;
     if (!alloc) {
-      return `<section class="advice-card"><h4>投注建議 · V7</h4>${modelHeader}${input}<div class="blocked">KellyEngine 未載入；不提供注碼。</div></section>`;
+      return { status: "unready", mode, model, bankroll, entryByNo, latestQuotes, activeRows: [], activeStakeCents: 0, guardedRows: [], longshotRows: [], positiveRows: [], quotedRows: [], topWinEntries: [], crossPoolHorses: new Set(), hasOdds: false, maxEdge: null, copyText: `${meetingDate} R${race.no}｜KellyEngine 未載入` };
     }
-    const rows = alloc.allocations
-      .filter((row) => Number.isFinite(row.probability) && Number.isFinite(row.decimalOdds))
-      .sort((a, b) => (b.edge ?? -9) - (a.edge ?? -9) || (b.probability ?? 0) - (a.probability ?? 0))
-      .slice(0, 14);
-    const body = rows.length ? `<div class="table-wrap"><table class="advice-model-table"><caption class="sr-only">V7 投注建議及 Kelly 風控</caption><thead><tr><th>選項</th><th>機率</th><th>賠率</th><th>Edge</th><th>注碼</th><th>狀態</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${esc(row.label)}</td><td>${(row.probability * 100).toFixed(1)}%</td><td>${row.decimalOdds.toFixed(2)}</td><td>${row.edge == null ? "—" : `${row.edge >= 0 ? "+" : ""}${(row.edge * 100).toFixed(1)}%`}</td><td>${row.stakeCents > 0 ? money(row.stakeCents) : "HK$0"}</td><td>${esc(kellyReasonLabel(row.reason))}</td></tr>`).join("")}</tbody></table></div>` : '<div class="blocked">目前沒有可驗證的 WIN／PLA／QIN 賠率；不產生注碼。</div>';
-    const note = alloc.status === "ready"
-      ? `本場 V7 建議注碼 ${money(alloc.totalStakeCents)}（${(alloc.totalExposureFraction * 100).toFixed(2)}% 本金）；只供研究，不提交投注。`
-      : `V7 風控拒絕下注：${esc(kellyReasonLabel(alloc.reason))}。`;
-    return `<section class="advice-card"><h4>投注建議 · V7</h4>${modelHeader}${input}<div class="advice-summary">${note}</div>${body}<p class="panel-note">只使用 V7 的單一 pWin head；PLA／QIN 由同一 head 的 Plackett-Luce 聯合機率推導。QPL／FCT／TCE／TRI／FF／QTT 暫無合法概率。</p></section>`;
+    const positiveRows = alloc.allocations
+      .filter((r) => r.stakeCents > 0)
+      .toSorted((a, b) => (b.edge ?? -9) - (a.edge ?? -9) || (b.probability ?? 0) - (a.probability ?? 0));
+    const quotedRows = alloc.allocations
+      .filter((r) => Number.isFinite(r.probability) && Number.isFinite(r.decimalOdds))
+      .toSorted((a, b) => (b.edge ?? -9) - (a.edge ?? -9) || (b.probability ?? 0) - (a.probability ?? 0));
+    const guardedRows = positiveRows.filter((r) => !isLongshotAdviceOption(r, model));
+    const longshotRows = positiveRows.filter((r) => isLongshotAdviceOption(r, model));
+    const activeRows = mode === "guarded" ? guardedRows : mode === "kelly" ? positiveRows : [];
+    const activeStakeCents = activeRows.reduce((sum, r) => sum + r.stakeCents, 0);
+    const activeEvCents = activeRows.reduce((sum, r) => sum + (Number.isFinite(r.edge) ? r.stakeCents * r.edge : 0), 0);
+    const maxEdge = quotedRows.length && Number.isFinite(quotedRows[0].edge) ? quotedRows[0].edge : null;
+    const positivePoolsByHorse = new Map();
+    for (const r of positiveRows) {
+      if (r.pool === "WIN" || r.pool === "PLA") {
+        const hno = String(r.key).split(":")[0];
+        if (!positivePoolsByHorse.has(hno)) positivePoolsByHorse.set(hno, new Set());
+        positivePoolsByHorse.get(hno).add(r.pool);
+      }
+    }
+    const crossPoolHorses = new Set([...positivePoolsByHorse.entries()].filter(([, s]) => s.size > 1).map(([h]) => h));
+    const topWinEntries = [...model.rankByNo.entries()]
+      .toSorted((a, b) => a[1] - b[1])
+      .slice(0, 3)
+      .map(([no, rank]) => {
+        const p = model.probabilities[no];
+        const e = entryByNo.get(no);
+        const name = e ? engine.fact(e, "name") : `#${no}`;
+        const winOdds = latestQuotes[`WIN:${no}`]?.quote?.value?.value;
+        const fairOdds = p?.pWin > 1e-12 ? 1 / p.pWin : null;
+        const edge = Number.isFinite(winOdds) && p ? (p.pWin * winOdds - 1) : null;
+        return { no, rank, name, pWin: p?.pWin || 0, pPlace: p?.pPlace || 0, fairOdds, winOdds, edge };
+      });
+    const status = !quotedRows.length ? "no_odds"
+      : activeRows.length ? "ready"
+      : (mode === "guarded" && longshotRows.length) ? "guarded_hold"
+      : "hold";
+    const summary = {
+      status, mode, model, alloc, bankroll, entryByNo, latestQuotes,
+      positiveRows, quotedRows, guardedRows, longshotRows, activeRows,
+      activeStakeCents, activeExposureFraction: bankroll > 0 ? activeStakeCents / (bankroll * 100) : 0,
+      activeEvCents, maxEdge, crossPoolHorses, topWinEntries, hasOdds: quotedRows.length > 0,
+    };
+    summary.copyText = formatAdviceCopyText(race, summary);
+    return summary;
+  }
+  function computeMeetingAdviceOverview() {
+    return (data.races || []).map((r) => {
+      const s = computeRaceAdviceSummary(r);
+      return {
+        raceNo: r.no,
+        status: s.status,
+        activeCount: s.activeRows.length,
+        rawCount: s.positiveRows.length,
+        longshotCount: s.longshotRows.length,
+        activeStakeCents: s.activeStakeCents,
+        maxEdge: s.maxEdge,
+        hasOdds: s.hasOdds,
+      };
+    });
+  }
+  function renderBettingAdvice(race) {
+    const summary = computeRaceAdviceSummary(race);
+    const { model, bankroll, latestQuotes, entryByNo } = summary;
+    const overview = computeMeetingAdviceOverview();
+    const controls = `<div class="advice-controls-bar">
+      <div class="advice-mode-group" role="group" aria-label="實戰策略模式">
+        ${[
+          ["guarded", "🎯 精選主力護欄"],
+          ["kelly", "📐 理論分數 Kelly"],
+          ["flat_ref", "⚖️ 模型平注參考"],
+        ].map(([m, lbl]) => `<button type="button" class="advice-mode-btn ${summary.mode === m ? "active" : ""}" data-action="select-advice-mode" data-advice-mode="${m}" aria-pressed="${summary.mode === m}">${lbl}</button>`).join("")}
+      </div>
+      <div class="advice-ctrl-inputs">
+        <label class="advice-bankroll" for="advice-bankroll">研究本金 HK$<input id="advice-bankroll" type="number" inputmode="numeric" min="100" step="100" value="${bankroll}"></label>
+        <label class="advice-ctrl">凱利<select id="advice-fraction" class="select">${[[0.125, "1/8 保守"], [0.25, "1/4 預設"], [0.5, "1/2 進取"]].map(([v, t]) => `<option value="${v}" ${Math.abs(state.kelly.fraction - v) < 1e-6 ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+        <label class="advice-ctrl">Edge 門檻<select id="advice-min-edge" class="select">${[[0, "0%"], [0.05, "+5%"], [0.1, "+10%"], [0.15, "+15%"]].map(([v, t]) => `<option value="${v}" ${Math.abs(state.kelly.minEdge - v) < 1e-6 ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+        <label class="advice-ctrl">單場上限<select id="advice-max-race" class="select">${[[0.05, "5%"], [0.1, "10%"]].map(([v, t]) => `<option value="${v}" ${Math.abs(state.kelly.maxRace - v) < 1e-6 ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      </div>
+    </div>`;
+    const heatStrip = `<div class="meeting-heat-strip" role="navigation" aria-label="全賽日 R1–R${overview.length} 資金熱力導覽">
+      ${overview.map((ov) => {
+        const current = ov.raceNo === race.no;
+        const tone = ov.status === "ready" ? "ready" : ov.status === "guarded_hold" ? "warn" : ov.hasOdds ? "hold" : "no-odds";
+        const sub = ov.activeCount ? `${money(ov.activeStakeCents).replace("HK$ ", "$")}`
+          : ov.longshotCount ? "攔截冷門"
+          : ov.hasOdds ? "空倉" : "待賠率";
+        const edgeTxt = ov.maxEdge != null && ov.maxEdge > 0 ? `+${(ov.maxEdge * 100).toFixed(0)}%` : "";
+        return `<button type="button" class="heat-pill ${tone}${current ? " current" : ""}" data-action="jump-race" data-race="${ov.raceNo}" aria-current="${current ? "page" : "false"}" title="第 ${ov.raceNo} 場：${sub}${edgeTxt ? ` · 最高 Edge ${edgeTxt}` : ""}"><strong>R${ov.raceNo}</strong><span>${esc(sub)}</span>${edgeTxt ? `<em class="heat-edge">${esc(edgeTxt)}</em>` : ""}</button>`;
+      }).join("")}
+    </div>`;
+
+    if (model.status !== "validated") {
+      return `<section class="panel advice-studio" id="advice-studio" aria-label="投注決策指揮台"><div class="advice-studio-inner"><div class="advice-head-row"><div><h3>投注決策指揮台 · 模型未就緒</h3></div></div>${heatStrip}${controls}<div class="blocked">當日嚴格因果模型推論不可用（${esc(model.reason || "missing_artifact")}）；為免誤導，不提供 heuristic 替代或注碼。</div></div></section>`;
+    }
+
+    const modelShort = model.modelKey === "v8" ? "V8" : "V7";
+    const switcher = model.availableModels.length > 1
+      ? `<div class="model-switch" role="group" aria-label="模型版本切換">${model.availableModels.map((k) => `<button type="button" class="model-switch-btn ${k === model.modelKey ? "active" : ""}" data-action="switch-model" data-model="${k}" aria-pressed="${k === model.modelKey}">${k.toUpperCase()}${k === "v8" ? " · 2.1547" : " · 2.1628"}</button>`).join("")}</div>`
+      : "";
+    const quoteTimes = Object.values(latestQuotes).map((q) => Date.parse(q?.asOf || "")).filter(Number.isFinite);
+    const freshText = quoteTimes.length
+      ? `賠率 ${new Date(Math.max(...quoteTimes)).toLocaleTimeString("zh-HK", { hour: "2-digit", minute: "2-digit", hour12: false })}`
+      : "尚無即時賠率";
+    const modelHeader = `<div class="advice-head-row">
+        <div><h3>投注決策指揮台 · ${esc(modelShort)}</h3><div class="advice-model-meta"><span class="tag">${esc(model.modelVersion)}</span>${model.oosWinLogLoss ? `<span class="tag muted">OOS LL ${model.oosWinLogLoss.toFixed(4)}</span>` : ""}<span class="tag muted">cutoff ${esc(model.trainingCutoff)}</span><span class="tag muted">${esc(modelShort)} research overlay</span><span class="tag muted">${esc(freshText)}</span></div></div>
+        <div class="advice-head-actions">${switcher}<button type="button" class="ghost-btn advice-copy-btn" data-action="copy-advice-summary">📋 複製本場策略摘要</button></div>
+      </div>`;
+
+    const { alloc, positiveRows, quotedRows, guardedRows, longshotRows, activeRows, maxEdge, crossPoolHorses, topWinEntries } = summary;
+    const verdictClass = summary.mode === "flat_ref" ? "flat"
+      : summary.status === "ready" ? "ready"
+      : (summary.status === "guarded_hold" || summary.status === "hold") ? "hold"
+      : "no-odds";
+    const verdictHtml = summary.mode === "flat_ref"
+      ? `<div class="advice-verdict ${verdictClass}"><strong>⚖️ 模型平注研究模式（不依賴高冷分歧 Edge）</strong><span>2,543 場實證顯示 ${esc(modelShort)} 首選與 Top-6 QIN 具穩定預測提升（WIN Top-1 +2.87% lift）；下表列出建議對焦馬匹及貼近合理賠率。</span></div>`
+      : summary.status === "ready"
+      ? `<div class="advice-verdict ${verdictClass}"><strong>🟢 本場具值博注項（${activeRows.length} 注 · 共 ${money(summary.activeStakeCents)}）</strong><span>佔本金 ${(summary.activeExposureFraction * 100).toFixed(2)}% · 理論預期 EV +${money(Math.round(summary.activeEvCents))}${summary.mode === "guarded" && longshotRows.length ? ` · 🛡️ 已自動護欄過濾 ${longshotRows.length} 注大冷分歧` : ""}${summary.mode === "kelly" && longshotRows.length ? ` · ⚠️ 含 ${longshotRows.length} 注大冷門分歧` : ""}</span></div>`
+      : summary.status === "guarded_hold"
+      ? `<div class="advice-verdict ${verdictClass}"><strong>🟠 主力區空倉（HK$0）— 已自動攔截 ${longshotRows.length} 注大冷分歧</strong><span>模型主力 Top-4 賠率目前無明顯溢價；右側「大冷門分歧攔截」可查看被過濾的 ${longshotRows.length} 個非主力高賠選項。</span></div>`
+      : quotedRows.length
+      ? `<div class="advice-verdict ${verdictClass}"><strong>🟡 嚴控空倉（HK$0）— 保護本金</strong><span>本場賠率未達 +${(state.kelly.minEdge * 100).toFixed(0)}% Edge 門檻（全場最高 Edge ${maxEdge == null ? "—" : `${maxEdge >= 0 ? "+" : ""}${(maxEdge * 100).toFixed(1)}%`}）。</span></div>`
+      : `<div class="advice-verdict ${verdictClass}"><strong>⚪ 尚無核實即時賠率（注碼維持 HK$0）</strong><span>先參考右側「模型實力焦點」與「公允賠率門檻」；匯入賠率後自動啟用 Kelly 試算。</span></div>`;
+
+    const runnerCheckBadges = (hno) => {
+      const bits = [];
+      const twg = signals?.getTrackworkGearSignal ? signals.getTrackworkGearSignal(meetingDate, race.no, Number(hno)) : null;
+      for (const l of (twg?.lights || []).slice(0, 2)) {
+        bits.push(`<span class="sig-badge ${esc(l.tone || "muted")}" title="${esc(l.title || "")}">${esc(l.text)}</span>`);
+      }
+      const entry = entryByNo.get(String(hno));
+      const wet = entry ? wetSummaryForEntry(race, entry) : null;
+      if (wet && (wet.top3 > 0 || wet.top4 > 0)) {
+        bits.push(`<span class="sig-badge blue">🌧 濕地佳績</span>`);
+      }
+      return bits.join("");
+    };
+
+    const ticketBtn = (pool, horsesCsv, stakeCents, label) => {
+      const stakeHkd = Math.max(10, Math.round((stakeCents || 1000) / 100));
+      return `<button type="button" class="sig-action-btn advice-ticket-btn" data-action="advice-to-ticket" data-pool="${esc(pool)}" data-race="${race.no}" data-horses="${esc(horsesCsv)}" data-stake="${stakeHkd}" data-label="${esc(label)}">＋模擬注單</button>`;
+    };
+
+    const renderPickCard = (row) => {
+      const isQin = row.pool === "QIN";
+      const hno = isQin ? "" : String(row.key).split(":")[0];
+      const horsesCsv = isQin ? String(row.key).replace("-", ",") : hno;
+      const fairOdds = row.probability > 1e-12 ? 1 / row.probability : null;
+      const rank = isQin ? null : (model.rankByNo.get(hno) ?? 99);
+      const isLongshotDisagree = isLongshotAdviceOption(row, model);
+      const isCrossPool = !isQin && crossPoolHorses.has(hno);
+      const checks = isQin ? "" : runnerCheckBadges(hno);
+      return `<article class="advice-pick-card ${isLongshotDisagree ? "warn-longshot" : ""}">
+        <div class="advice-pick-top">
+          <div><span class="tag">${esc(row.pool)}</span> <strong>${esc(row.label.replace(` · ${row.pool}`, ""))}</strong>${rank ? ` <small class="muted-inline">模型 #${rank}</small>` : ""}</div>
+          <strong class="advice-stake-amt">${money(row.stakeCents)}</strong>
+        </div>
+        <div class="advice-pick-metrics">
+          <span>模型 <b>${(row.probability * 100).toFixed(1)}%</b>（公允 ${fairOdds ? fairOdds.toFixed(1) : "—"}倍）</span>
+          <span>現賠 <b>${row.decimalOdds.toFixed(2)}</b>（隱含 ${(row.impliedProb * 100).toFixed(1)}%）</span>
+          <span class="edge-pos">Edge <b>+${(row.edge * 100).toFixed(1)}%</b></span>
+        </div>
+        <div class="advice-pick-foot">
+          <div class="advice-pick-flags">
+            ${checks}
+            ${isCrossPool ? `<span class="advice-warn-chip" title="同匹馬同時在獨贏與位置觸發，兩注高度正相關，建議二擇一或減半注碼">⚠️ 同馬 WIN+PLA 關聯</span>` : ""}
+            ${isLongshotDisagree ? `<span class="advice-warn-chip danger" title="2,543 場回測顯示無賠率模型於大冷門／非主力馬觸發的高 Edge 多屬市場內幕分歧（盲追 ROI -32.9%），請慎審晨操與臨場狀態">⚠️ 大冷分歧風險</span>` : ""}
+          </div>
+          ${ticketBtn(row.pool, horsesCsv, row.stakeCents, row.label)}
+        </div>
+      </article>`;
+    };
+
+    const tab = ["picks", "WIN", "PLA", "QIN"].includes(state.adviceTab) ? state.adviceTab : "picks";
+    const picksBadgeCount = summary.mode === "flat_ref" ? (topWinEntries.length + Math.min(3, model.topPairs.length)) : activeRows.length;
+    const tabsHtml = `<div class="advice-tabs" role="tablist" aria-label="投注建議彩池檢視">
+      ${[
+        ["picks", `${summary.mode === "flat_ref" ? "平注參考" : "值博推薦"} (${picksBadgeCount})`],
+        ["WIN", "獨贏 WIN"],
+        ["PLA", "位置 PLA"],
+        ["QIN", "連贏 QIN"],
+      ].map(([k, lbl]) => `<button type="button" role="tab" class="advice-tab-btn ${tab === k ? "active" : ""}" aria-selected="${tab === k}" data-action="select-advice-tab" data-advice-tab="${k}">${lbl}</button>`).join("")}
+    </div>`;
+
+    let tabBody = "";
+    if (tab === "picks") {
+      if (summary.mode === "flat_ref") {
+        const refUnit = Math.max(10, Math.round(bankroll * 0.01 / 10) * 10) * 100;
+        const winCards = topWinEntries.slice(0, 2).map((x) => {
+          const edgeStr = x.edge != null ? `${x.edge >= 0 ? "+" : ""}${(x.edge * 100).toFixed(1)}%` : "未報價";
+          return `<article class="advice-pick-card">
+            <div class="advice-pick-top"><div><span class="tag">WIN 首選 #${x.rank}</span> <strong>${esc(x.no)}號 ${esc(x.name)}</strong></div><strong class="advice-stake-amt">建議 1 單位 (${money(refUnit)})</strong></div>
+            <div class="advice-pick-metrics"><span>模型 <b>${(x.pWin * 100).toFixed(1)}%</b>（公允 ${x.fairOdds ? `${x.fairOdds.toFixed(1)}倍` : "—"}）</span><span>現賠 <b>${Number.isFinite(x.winOdds) ? x.winOdds.toFixed(1) : "—"}</b>（Edge ${edgeStr}）</span></div>
+            <div class="advice-pick-foot"><div class="advice-pick-flags">${runnerCheckBadges(x.no)}</div>${ticketBtn("WIN", x.no, refUnit, `${x.no}號 ${x.name} · WIN平注`)}</div>
+          </article>`;
+        }).join("");
+        const qinCards = model.topPairs.slice(0, 3).map((p, idx) => {
+          const qOdds = latestQuotes[`QIN:combo-${p.pairKey}`]?.quote?.value?.value;
+          return `<article class="advice-pick-card">
+            <div class="advice-pick-top"><div><span class="tag">QIN #${idx + 1}</span> <strong>${esc(p.horses[0])} × ${esc(p.horses[1])}</strong> <small class="muted-inline">${esc(p.names[0])} / ${esc(p.names[1])}</small></div><strong class="advice-stake-amt">${money(Math.max(1000, Math.round(refUnit / 2)))}</strong></div>
+            <div class="advice-pick-metrics"><span>聯合機率 <b>${(p.probability * 100).toFixed(1)}%</b></span><span>公允 <b>${p.fairOdds ? `${p.fairOdds.toFixed(1)}倍` : "—"}</b></span><span>現賠 <b>${Number.isFinite(qOdds) ? qOdds.toFixed(1) : "未匯入"}</b></span></div>
+            <div class="advice-pick-foot"><div class="advice-pick-flags"></div>${ticketBtn("QIN", `${p.horses[0]},${p.horses[1]}`, Math.max(1000, Math.round(refUnit / 2)), `${p.horses[0]} × ${p.horses[1]} · QIN`)}</div>
+          </article>`;
+        }).join("");
+        tabBody = `<div class="advice-pick-list">${winCards}${qinCards}</div>`;
+      } else {
+        const pickCards = activeRows.length
+          ? `<div class="advice-pick-list">${activeRows.map(renderPickCard).join("")}</div>`
+          : "";
+        const guardedLongshotDrawer = (summary.mode === "guarded" && longshotRows.length)
+          ? `<details class="advice-longshot-details"><summary>🛡️ 已攔截 ${longshotRows.length} 注大冷門分歧（模型 #5+ 或賠率 &gt;20 倍 · 若切換「理論分數 Kelly」會計入）</summary><div class="advice-pick-list" style="margin-top:8px">${longshotRows.map(renderPickCard).join("")}</div></details>`
+          : "";
+        const nonPos = quotedRows.filter((r) => !(r.stakeCents > 0));
+        const watchDetails = nonPos.length
+          ? `<details class="advice-watch-details"><summary>檢視未達門檻／觀望選項（${nonPos.length} 項）</summary><div class="table-wrap"><table class="advice-model-table"><caption class="sr-only">觀望選項明細</caption><thead><tr><th>選項</th><th>機率</th><th>公允</th><th>現賠</th><th>Edge</th><th>狀態</th></tr></thead><tbody>${nonPos.slice(0, 20).map((row) => `<tr><td>${esc(row.label)}</td><td>${(row.probability * 100).toFixed(1)}%</td><td>${row.probability > 1e-12 ? (1 / row.probability).toFixed(1) : "—"}</td><td>${row.decimalOdds.toFixed(2)}</td><td>${row.edge == null ? "—" : `${row.edge >= 0 ? "+" : ""}${(row.edge * 100).toFixed(1)}%`}</td><td>${esc(kellyReasonLabel(row.reason))}</td></tr>`).join("")}</tbody></table></div></details>`
+          : "";
+        tabBody = `${pickCards || `<p class="panel-note">目前策略模式下沒有主推注項；可點擊上方 R1–R10 綠色膠囊跳轉至具值博機會場次，或檢視右側模型焦點。</p>`}${guardedLongshotDrawer}${watchDetails}`;
+      }
+    } else if (tab === "WIN" || tab === "PLA") {
+      const poolRows = alloc.allocations
+        .filter((r) => r.pool === tab && Number.isFinite(r.probability))
+        .toSorted((a, b) => (b.probability ?? 0) - (a.probability ?? 0));
+      tabBody = `<div class="table-wrap"><table class="advice-model-table"><caption class="sr-only">${tab} 模型機率與 Kelly 試算</caption><thead><tr><th>馬匹</th><th>機率</th><th>公允</th><th>現賠</th><th>Edge</th><th>注碼</th><th>操作</th></tr></thead><tbody>${poolRows.map((row) => {
+        const hno = String(row.key).split(":")[0];
+        const fair = row.probability > 1e-12 ? (1 / row.probability).toFixed(1) : "—";
+        const rank = model.rankByNo.get(hno) ?? "—";
+        const guardedOut = summary.mode === "guarded" && row.stakeCents > 0 && isLongshotAdviceOption(row, model);
+        return `<tr class="${row.stakeCents > 0 && !guardedOut ? "advice-row-hit" : ""}"><td>#${rank} ${esc(row.label.replace(` · ${tab}`, ""))}</td><td>${(row.probability * 100).toFixed(1)}%</td><td>${fair}</td><td>${Number.isFinite(row.decimalOdds) ? row.decimalOdds.toFixed(2) : "—"}</td><td>${row.edge == null ? "—" : `${row.edge >= 0 ? "+" : ""}${(row.edge * 100).toFixed(1)}%`}</td><td>${row.stakeCents > 0 ? (guardedOut ? `<span title="已被主力護欄攔截">🛡️ ${money(row.stakeCents)}</span>` : `<strong>${money(row.stakeCents)}</strong>`) : "HK$0"}</td><td>${ticketBtn(tab, hno, row.stakeCents || 1000, row.label)}</td></tr>`;
+      }).join("")}</tbody></table></div>`;
+    } else {
+      const qinAllocMap = new Map(alloc.allocations.filter((r) => r.pool === "QIN").map((r) => [r.key, r]));
+      const topQin = model.topPairs.slice(0, 6);
+      const hasQinQuotes = topQin.some((p) => Number.isFinite(qinAllocMap.get(p.pairKey)?.decimalOdds));
+      tabBody = `<p class="panel-note">${hasQinQuotes ? "已載入連贏即時賠率，自動計算 Edge 與 Kelly 注碼。" : "目前未匯入連贏 QIN 即時賠率（可用 `node scripts/auto-import-odds.cjs --include-qin` 同步）；以下列出模型 Top-6 組合（37.7% 歷史覆蓋）與值博倍數門檻。"}</p>
+      <div class="table-wrap"><table class="advice-model-table"><caption class="sr-only">連贏 Top-6 公允賠率與 Kelly 試算</caption><thead><tr><th>組合</th><th>聯合機率</th><th>公允</th><th>+${(state.kelly.minEdge * 100).toFixed(0)}%門檻</th><th>現賠</th><th>注碼</th><th>操作</th></tr></thead><tbody>${topQin.map((p) => {
+        const a = qinAllocMap.get(p.pairKey);
+        const minOdds = p.fairOdds ? (p.fairOdds * (1 + state.kelly.minEdge)).toFixed(1) : "—";
+        const label = `${p.horses[0]} × ${p.horses[1]} · QIN`;
+        return `<tr class="${a?.stakeCents > 0 ? "advice-row-hit" : ""}"><td><strong>${p.horses[0]} × ${p.horses[1]}</strong><small class="table-secondary">${esc(p.names[0])} / ${esc(p.names[1])}</small></td><td>${(p.probability * 100).toFixed(1)}%</td><td>${p.fairOdds ? p.fairOdds.toFixed(1) : "—"}</td><td>&gt;${minOdds}</td><td>${Number.isFinite(a?.decimalOdds) ? a.decimalOdds.toFixed(1) : "—"}</td><td>${a?.stakeCents > 0 ? `<strong>${money(a.stakeCents)}</strong>` : "HK$0"}</td><td>${ticketBtn("QIN", `${p.horses[0]},${p.horses[1]}`, a?.stakeCents || 1000, label)}</td></tr>`;
+      }).join("")}</tbody></table></div>`;
+    }
+
+    const modelFocusBox = `<div class="advice-model-picks">
+      <div class="advice-subhead"><strong>🎯 ${esc(modelShort)} 模型實力焦點（不受大冷門高 Edge 干擾）</strong><small>2,543 場實證：V8 首選平注勝率 26.7%（跑贏 17.5% 抽水 +2.9%）</small></div>
+      <div class="advice-focus-grid">
+        ${topWinEntries.map((x) => `<div class="advice-focus-item">
+          <span class="advice-rank-pill">#${x.rank}</span>
+          <div><strong>${esc(x.no)}號 ${esc(x.name)}</strong><small>勝率 ${(x.pWin * 100).toFixed(1)}% · 公允 ${x.fairOdds ? `${x.fairOdds.toFixed(1)}倍` : "—"}${Number.isFinite(x.winOdds) ? ` · 現賠 ${x.winOdds.toFixed(1)} (${x.edge >= 0 ? "+" : ""}${(x.edge * 100).toFixed(0)}%)` : ""}</small></div>
+        </div>`).join("")}
+      </div>
+      <div class="advice-qin-mini"><span>連贏 Top-3 公允：</span>${model.topPairs.slice(0, 3).map((p) => `<span class="tag muted">${p.horses[0]}×${p.horses[1]} ${(p.probability * 100).toFixed(1)}% (&gt;${p.fairOdds ? (p.fairOdds * (1 + state.kelly.minEdge)).toFixed(1) : "—"}倍值博)</span>`).join("")}</div>
+    </div>`;
+
+    const riskMatrix = `<div class="advice-risk-matrix">
+      <div class="advice-subhead"><strong>🛡️ 風險護欄與執行檢查</strong><small>不取代模型排序，僅控管注碼噪訊</small></div>
+      <div class="advice-risk-grid">
+        <div class="advice-risk-cell"><span>主力護欄過濾</span><strong>${guardedRows.length} 保留 / ${longshotRows.length} 攔截</strong></div>
+        <div class="advice-risk-cell"><span>同馬 WIN+PLA</span><strong>${crossPoolHorses.size ? `${crossPoolHorses.size} 匹雙重觸發` : "無重疊"}</strong></div>
+        <div class="advice-risk-cell"><span>原始理論 Kelly</span><strong>${money(alloc.totalStakeCents)}</strong></div>
+        <div class="advice-risk-cell"><span>單場上限縮放</span><strong>${alloc.raceCapScaled ? "已觸發縮放" : `${(state.kelly.maxRace * 100).toFixed(0)}% 內`}</strong></div>
+      </div>
+    </div>`;
+
+    return `<section class="panel advice-studio" id="advice-studio" aria-label="投注決策指揮台">
+      <div class="advice-studio-inner">
+        ${modelHeader}
+        ${heatStrip}
+        ${controls}
+        ${verdictHtml}
+        <div class="advice-studio-grid">
+          <div class="advice-studio-main">${tabsHtml}<div class="advice-tab-body">${tabBody}</div></div>
+          <aside class="advice-studio-side">${modelFocusBox}${riskMatrix}</aside>
+        </div>
+        <p class="panel-note">單一 ${esc(modelShort)} pWin head 經 Plackett-Luce 推導 PLA／QIN，嚴格經 KellyEngine 風控（單注 ≤2%、單場 ≤5%）。QPL／FCT／TCE／TRI／FF／QTT 暫無合法概率；研究用途不提交投注。</p>
+      </div>
+    </section>`;
   }
   function kellyReasonLabel(reason) {
     return ({
@@ -927,19 +1225,24 @@
     })[reason] || reason || "不可用";
   }
   function refreshAdviceCard(race) {
-    const card = typeof document.querySelector === "function" ? document.querySelector(".advice-card") : null;
-    if (!card) {
+    const studio = typeof document.querySelector === "function" ? document.querySelector(".advice-studio, .advice-card") : null;
+    if (!studio) {
       render();
       return;
     }
+    const activeId = document.activeElement?.id || "";
     const input = document.getElementById("advice-bankroll");
-    const start = input?.selectionStart;
-    const end = input?.selectionEnd;
-    card.outerHTML = renderBettingAdvice(race, analyze(race).allResults);
-    const next = document.getElementById("advice-bankroll");
+    const start = activeId === "advice-bankroll" ? input?.selectionStart : null;
+    const end = activeId === "advice-bankroll" ? input?.selectionEnd : null;
+    studio.outerHTML = renderBettingAdvice(race);
+    const kellyPanel = document.querySelector(".kelly-panel");
+    if (kellyPanel) {
+      kellyPanel.outerHTML = renderMultiPoolAndKellyPanel(race, analyze(race));
+    }
+    const next = activeId ? document.getElementById(activeId) : null;
     if (next) {
       next.focus();
-      if (Number.isInteger(start) && Number.isInteger(end)) next.setSelectionRange(start, end);
+      if (activeId === "advice-bankroll" && Number.isInteger(start) && Number.isInteger(end)) next.setSelectionRange(start, end);
     }
   }
   function orderedLabel(plan) {
@@ -952,8 +1255,11 @@
     const selection = (state.compare.get(race.no) || routeSelection).filter((id) => validIds.has(id)).slice(0, 4);
     state.compare.set(race.no, selection);
     const sort = route().params.get("sort") || "score";
+    const activeModel = getActiveModelView(race);
     let rows = [...analysis.allResults];
     const sortFns = {
+      model: (a, b) => ((activeModel.status === "validated" ? activeModel.probabilities[String(engine.fact(b.entry, "no"))]?.pWin : null) ?? -Infinity)
+        - ((activeModel.status === "validated" ? activeModel.probabilities[String(engine.fact(a.entry, "no"))]?.pWin : null) ?? -Infinity),
       rating: (a, b) => (engine.fact(b.entry, "rating") ?? -Infinity) - (engine.fact(a.entry, "rating") ?? -Infinity),
       draw: (a, b) => (engine.fact(a.entry, "draw") ?? Infinity) - (engine.fact(b.entry, "draw") ?? Infinity),
       weight: (a, b) => (engine.fact(b.entry, "weight") ?? -Infinity) - (engine.fact(a.entry, "weight") ?? -Infinity),
@@ -1027,7 +1333,7 @@
       </div>
       ${state.raceInfoExpanded ? `<div class="context-strip">${infoItems.map(([k, v]) => `<div class="context-item"><span>${k}</span><strong>${esc(v)}</strong></div>`).join("")}</div>` : ""}
       <div class="workspace"><section class="panel race-table-panel ${state.raceColumnsExpanded ? "columns-expanded" : ""}">
-        <div class="panel-head"><div><h3>出賽表</h3><p class="panel-note">近績由新至舊；勾選 2–4 匹並列比較 · 雙層列顯示研究訊號、晨操與裝備紅綠燈</p></div><div class="race-controls"><button type="button" class="ghost-btn context-toggle" popovertarget="badge-legend-popover">呢啲 badge 代表咩？</button><label class="wet-check"><input type="checkbox" id="race-wet-only" ${state.raceWetOnly ? "checked" : ""}> 只看落雨經驗</label><label class="sort-label">找馬<input class="select runner-filter" id="runner-filter" type="search" value="${esc(state.runnerFilter)}" placeholder="馬號／馬名" aria-label="篩選馬匹"></label><label class="sort-label">排序<select class="select" id="sort-select">${[["score", "研究訊號"], ["no", "馬號"], ["rating", "評分"], ["draw", "檔位"], ["weight", "負磅"], ["recent", "近績分數"]].map(([v, t]) => `<option value="${v}" ${sort === v ? "selected" : ""}>${t}</option>`).join("")}</select></label></div></div>
+        <div class="panel-head"><div><h3>出賽表</h3><p class="panel-note">近績由新至舊；勾選 2–4 匹並列比較 · 雙層列顯示研究訊號、晨操與裝備紅綠燈</p></div><div class="race-controls"><button type="button" class="ghost-btn context-toggle" popovertarget="badge-legend-popover">呢啲 badge 代表咩？</button><label class="wet-check"><input type="checkbox" id="race-wet-only" ${state.raceWetOnly ? "checked" : ""}> 只看落雨經驗</label><label class="sort-label">找馬<input class="select runner-filter" id="runner-filter" type="search" value="${esc(state.runnerFilter)}" placeholder="馬號／馬名" aria-label="篩選馬匹"></label><label class="sort-label">排序<select class="select" id="sort-select">${[["score", "研究訊號"], ...(activeModel.status === "validated" ? [["model", `${activeModel.modelKey.toUpperCase()} 模型勝率`]] : []), ["no", "馬號"], ["rating", "評分"], ["draw", "檔位"], ["weight", "負磅"], ["recent", "近績分數"]].map(([v, t]) => `<option value="${v}" ${sort === v ? "selected" : ""}>${t}</option>`).join("")}</select></label></div></div>
         <div id="badge-legend-popover" class="badge-legend" popover><span class="sig-badge green">研究 ≥70 / 減磅 / 落飛 ≥20% / 🟢 ≥1400首眼罩 / 快操Q5 / 新配備已試</span><span class="sig-badge amber">研究 40–69.9 / 客串騎師 / 🟡 短途首眼罩</span><span class="sig-badge rose">▲加磅 / 🔴 新配備未試（4.14% 勝率警示）/ 首半掩面箍</span><span class="sig-badge brown">落飛 ≥50%</span><span class="sig-badge blue">首距 / 🌧 濕地佳績</span><span class="sig-badge muted">資料不足 / 騎師親試（賠率已消化）</span></div>
         ${renderTwgAuditBar()}
         <div class="table-wrap" tabindex="0" role="region" aria-labelledby="race-table-caption"><table class="runner-table" id="runner-table" aria-labelledby="race-table-caption"><caption id="race-table-caption" class="sr-only">第 ${race.no} 場出賽及研究分數</caption><thead><tr>${[["select", "比較"], ["horse", "馬號／馬名"], ["draw", "檔"], ["weight", "負磅"], ["rating", "評分"], ["form", "近績（新→舊）"], ["win", "獨贏"], ["place", "位置"], ["score", "研究分數"], ["weighting", "觀測權重"]].map(([key, label], index) => {
@@ -1091,7 +1397,14 @@
             : "";
           const trialCount = Array.isArray(e.sameDistanceTrialWins) ? e.sameDistanceTrialWins.length : 0;
           const trialBtn = `<button type="button" class="sig-action-btn" data-action="trial-modal" data-race="${race.no}" data-horse="${no}">試閘${trialCount ? ` ${trialCount}` : ""}</button>`;
-          const mainRow = `<tr class="runner-row-main ${badges.length ? "has-subrow" : ""}" data-runner-group="${esc(rowId)}"><td class="sticky-col sticky-1" data-column="select"><input type="checkbox" class="compare-check" data-id="${esc(rowId)}" aria-label="比較 ${esc(name)}" ${selection.includes(rowId) ? "checked" : ""}></td><td class="sticky-col sticky-2" data-column="horse"><button class="horse-link" data-action="horse" data-race="${race.no}" data-horse="${no}"><span class="horse-no">${esc(no)}</span> ${esc(name)}</button><span class="table-secondary"><button type="button" class="person-link" data-action="person" data-role="jockey" data-name="${esc(jName)}">${esc(jName)}</button> · <button type="button" class="person-link" data-action="person" data-role="trainer" data-name="${esc(tName)}">${esc(tName)}</button>${wetBadge ? ` · <em class="wet-tag">${esc(wetBadge)}</em>` : ""}</span></td><td data-column="draw" data-sort-value="${esc(draw)}">${esc(draw)}</td><td data-column="weight" data-sort-value="${esc(weight)}">${esc(weight)}</td><td data-column="rating" data-sort-value="${esc(rating)}">${esc(rating)}</td><td class="form" data-column="form" data-sort-value="${esc(form)}">${esc(form)}</td><td class="odds-cell" data-column="win" data-sort-value="${esc(Number(quotes[`WIN:${no}`]?.at(-1)?.quote?.value?.value ?? ""))}">${quoteCell("WIN")}</td><td class="odds-cell" data-column="place" data-sort-value="${esc(Number(quotes[`PLA:${no}`]?.at(-1)?.quote?.value?.value ?? ""))}">${quoteCell("PLA")}</td><td class="score-cell" data-column="score" data-sort-value="${esc(item.score ?? "")}">${scoreText(item.score)}<span class="table-secondary">${item.rank ? `場內 #${item.rank}` : "資料不足"}${item.features.connections.visitingJockey ? " · 客串騎師" : ""}</span></td><td data-column="weighting" data-sort-value="${esc(item.observedWeight ?? "")}"><span class="data-chip ${item.confidence !== "高" ? "warn" : ""}">${scoreText(item.observedWeight)}%</span></td></tr>`;
+          const modelRow = activeModel.status === "validated" ? activeModel.probabilities[String(no)] : null;
+          const modelRank = activeModel.status === "validated" ? activeModel.rankByNo.get(String(no)) : null;
+          const curWinQuote = Number(quotes[`WIN:${no}`]?.at(-1)?.quote?.value?.value);
+          const modelEdge = modelRow && Number.isFinite(curWinQuote) && curWinQuote > 1 ? (modelRow.pWin * curWinQuote - 1) : null;
+          const modelLine = modelRow
+            ? `<span class="racecard-model-line ${modelRank <= 3 ? "top" : ""}">${esc(activeModel.modelKey.toUpperCase())} #${modelRank} · ${(modelRow.pWin * 100).toFixed(1)}% (公允 ${(1 / Math.max(modelRow.pWin, 1e-6)).toFixed(1)})${modelEdge != null ? ` · <b class="${modelEdge >= state.kelly.minEdge ? "edge-pos" : ""}">${modelEdge >= 0 ? "+" : ""}${(modelEdge * 100).toFixed(0)}%</b>` : ""}</span>`
+            : "";
+          const mainRow = `<tr class="runner-row-main ${badges.length ? "has-subrow" : ""}" data-runner-group="${esc(rowId)}"><td class="sticky-col sticky-1" data-column="select"><input type="checkbox" class="compare-check" data-id="${esc(rowId)}" aria-label="比較 ${esc(name)}" ${selection.includes(rowId) ? "checked" : ""}></td><td class="sticky-col sticky-2" data-column="horse"><button class="horse-link" data-action="horse" data-race="${race.no}" data-horse="${no}"><span class="horse-no">${esc(no)}</span> ${esc(name)}</button><span class="table-secondary"><button type="button" class="person-link" data-action="person" data-role="jockey" data-name="${esc(jName)}">${esc(jName)}</button> · <button type="button" class="person-link" data-action="person" data-role="trainer" data-name="${esc(tName)}">${esc(tName)}</button>${wetBadge ? ` · <em class="wet-tag">${esc(wetBadge)}</em>` : ""}</span></td><td data-column="draw" data-sort-value="${esc(draw)}">${esc(draw)}</td><td data-column="weight" data-sort-value="${esc(weight)}">${esc(weight)}</td><td data-column="rating" data-sort-value="${esc(rating)}">${esc(rating)}</td><td class="form" data-column="form" data-sort-value="${esc(form)}">${esc(form)}</td><td class="odds-cell" data-column="win" data-sort-value="${esc(Number(quotes[`WIN:${no}`]?.at(-1)?.quote?.value?.value ?? ""))}">${quoteCell("WIN")}</td><td class="odds-cell" data-column="place" data-sort-value="${esc(Number(quotes[`PLA:${no}`]?.at(-1)?.quote?.value?.value ?? ""))}">${quoteCell("PLA")}</td><td class="score-cell" data-column="score" data-sort-value="${esc(modelRow ? modelRow.pWin : (item.score ?? ""))}">${scoreText(item.score)}<span class="table-secondary">${item.rank ? `研究 #${item.rank}` : "資料不足"}${item.features.connections.visitingJockey ? " · 客串騎師" : ""}</span>${modelLine}</td><td data-column="weighting" data-sort-value="${esc(item.observedWeight ?? "")}"><span class="data-chip ${item.confidence !== "高" ? "warn" : ""}">${scoreText(item.observedWeight)}%</span></td></tr>`;
           const recStyle = manualRunningStyles[rowId];
           const currentStyle = (typeof recStyle === "string" ? recStyle : recStyle?.value) || (e.features?.runningStyle?.status === "manual_verified" ? e.features.runningStyle.value : "");
           const styleSelect = `<select class="style-select" data-id="${esc(rowId)}" aria-label="${esc(name)} 跑法覆核">${[["", "跑法：未覆核"], ["front", "領放"], ["prominent", "前置"], ["midfield", "居中"], ["closer", "後上"]].map(([v, t]) => `<option value="${v}" ${currentStyle === v ? "selected" : ""}>${t}</option>`).join("")}</select>`;
@@ -1101,7 +1414,6 @@
         }).join("") || '<tr><td colspan="10">本場沒有符合篩選條件的濕地經驗馬匹。</td></tr>'}</tbody></table></div>
         <div class="panel-foot"><span id="compare-count">已選 ${selection.length}／4 匹</span><button class="ghost-btn column-toggle" id="column-toggle" type="button" data-action="toggle-columns" aria-expanded="${state.raceColumnsExpanded ? "true" : "false"}">${state.raceColumnsExpanded ? "收回其餘欄位" : "顯示其餘欄位"}</button><button class="primary-btn" id="compare-button" data-action="compare" ${selection.length < 2 ? "disabled" : ""}>並列比較 →</button></div>
       </section>      <aside class="panel analysis-panel"><div class="panel-head"><h3>訊號解讀</h3><span class="tag">${analysis.modelVersion}</span></div><div class="analysis-body">
-        ${renderBettingAdvice(race, rows)}
         <label for="scenario-select" class="toolbar-label">步速情境</label><select class="select scenario-select" id="scenario-select">${[["normal", "基準／平均步速"], ["fast", "前置步速偏快"], ["slow", "步速偏慢"]].map(([v, t]) => `<option value="${v}" ${scenario() === v ? "selected" : ""}>${t}</option>`).join("")}</select>
         <div class="analysis-rank">${analysis.results.slice(0, 5).map((item) => `<div class="analysis-row"><span class="number">${item.rank}</span><div class="label"><strong>${esc(item.entry.name)}</strong><span>第 ${item.percentile} 百分位 · 資料完整度${item.confidence}</span><div class="bar"><i style="width:${item.score}%"></i></div></div><span class="analysis-score">${scoreText(item.score)}</span></div>`).join("")}</div>
         ${renderProbabilityComparison(race, analysis)}
@@ -1113,6 +1425,7 @@
         <button class="ghost-btn full-width" style="margin-top:8px" data-action="export-running-styles">匯出人工跑法覆核包 JSON（${Object.keys(manualRunningStyles).length} 匹）</button>
         ${storageRestricted ? `<div class="notice">本瀏覽器限制離線本地儲存，跑法覆核僅暫存本次分頁；離線前請務必點擊上方「匯出人工跑法覆核包 JSON」。</div>` : ""}
       </div></aside></div>
+      ${renderBettingAdvice(race)}
       ${renderAnalysisDeck(race, analysis)}
       <p class="footnote">來源：官方馬簿 PDF 第 ${esc(race.page)} 頁及統計頁；文字層已核對，未作整份獨立人工視覺覆核。基準資料不含賽果。</p>`;
   }
@@ -1163,8 +1476,9 @@
     return `<section class="panel"><div class="panel-head"><div><h3>iHorse 公開頁對照</h3><p class="panel-note">第三方模型值，只供對照；不是官方資料，亦不會改變研究分數。</p></div><span class="tag">reference only</span></div><div class="table-wrap"><table><caption class="sr-only">iHorse 公開頁對照</caption><thead><tr><th>馬號</th><th>馬名</th><th>IH 指數</th><th>頁面顯示值</th><th>上仗獨贏落飛</th></tr></thead><tbody>${rows.map((runner) => `<tr><td>${esc(runner.horseNo)}</td><td>${esc(runner.name)}</td><td>${esc(runner.thirdParty.ihIndex.toFixed(1))}</td><td>${esc(runner.thirdParty.displayedWinProbability)}</td><td>${esc(runner.lastRace.win.changePct)}%</td></tr>`).join("")}</tbody></table></div></section>`;
   }
   let probabilitySeries = function probabilitySeries(race, analysis) {
-    const research = getV7ModelView(race);
-    if (research.status !== "validated") return { status: "unavailable", reason: research.reason };
+    const research = getActiveModelView(race);
+    const modelLabel = research.modelKey === "v8" ? "V8" : "V7";
+    if (research.status !== "validated") return { status: "unavailable", reason: research.reason, modelLabel };
     const quotes = latestMarketQuotes(race);
     const odds = {};
     for (const item of analysis.allResults) {
@@ -1184,19 +1498,20 @@
         blend: null,
       };
     }).filter((row) => Number.isFinite(row.research));
-    return { status: rows.length ? "available" : "unavailable", marketReady, rows };
+    return { status: rows.length ? "available" : "unavailable", marketReady, rows, modelLabel };
   }
   function renderProbabilityComparison(race, analysis) {
     const series = probabilitySeries(race, analysis);
-    if (series.status !== "available") return `<section class="probability-chart"><h4>機率對照</h4><p>市場未齊；V7 當日推論不可用</p></section>`;
+    const modelLabel = series.modelLabel || "V8";
+    if (series.status !== "available") return `<section class="probability-chart"><h4>機率對照</h4><p>市場未齊；${esc(modelLabel)} 當日推論不可用</p></section>`;
     const scale = (key) => Math.max(...series.rows.map((row) => row[key]).filter(Number.isFinite), 0);
     const scales = { research: scale("research"), market: scale("market"), blend: scale("blend") };
     const tracks = [
-      ["research", "V7"],
+      ["research", modelLabel],
       ...(series.marketReady ? [["market", "市場"]] : []),
     ];
     const percent = (value) => `${(value * 100).toFixed(1)}%`;
-    const legend = state.probabilityLegendOpen ? `<div class="probability-legend"><span><i class="research"></i>V7 機率</span>${series.marketReady ? "<span><i class=\"market\"></i>去水獨贏</span>" : ""}<small>每條按該組最高值縮放，文字是實際百分比。</small></div>` : "";
+    const legend = state.probabilityLegendOpen ? `<div class="probability-legend"><span><i class="research"></i>${esc(modelLabel)} 機率</span>${series.marketReady ? "<span><i class=\"market\"></i>去水獨贏</span>" : ""}<small>每條按該組最高值縮放，文字是實際百分比。</small></div>` : "";
     return `<section class="probability-chart"><div class="probability-head"><h4>機率對照</h4><button type="button" data-action="toggle-probability-legend" aria-expanded="${state.probabilityLegendOpen ? "true" : "false"}">${state.probabilityLegendOpen ? "收合圖例" : "顯示圖例"}</button></div>${legend}${series.marketReady ? "" : "<p>市場未齊</p>"}
       ${series.rows.map((row) => `<div class="probability-row"><strong>${esc(row.no)} ${esc(row.name)}</strong>${tracks.map(([key, label]) => `<span class="probability-track"><b>${label}</b><i class="${key}" style="width:${scales[key] > 0 ? row[key] / scales[key] * 100 : 0}%"></i><em>${percent(row[key])}</em></span>`).join("")}</div>`).join("")}</section>`;
   }
@@ -1582,18 +1897,17 @@
     }
     return latest;
   }
-  function getV7ModelView(race) {
-    const artifact = window.V7_PROSPECTIVE_REGISTRY?.[meetingDate];
+  function validateProspectiveArtifact(race, artifact, modelKey) {
     const raceArtifact = artifact?.races?.find((item) => item.raceId === rid(race));
     const active = race.entries.filter((entry) => entry.entryStatus !== "withdrawn");
     const expected = new Set(active.map((entry) => String(engine.fact(entry, "no"))));
     if (!artifact || artifact.meetingDate !== meetingDate || !raceArtifact) {
-      return { status: "unavailable", reason: "missing_v7_artifact", artifact: null };
+      return { status: "unavailable", reason: `missing_${modelKey}_artifact`, artifact: null, modelKey };
     }
     const probabilities = raceArtifact.probabilities || {};
     const actual = new Set(Object.keys(probabilities));
     if (actual.size !== expected.size || [...expected].some((no) => !actual.has(no))) {
-      return { status: "unavailable", reason: "v7_starter_mismatch", artifact };
+      return { status: "unavailable", reason: `${modelKey}_starter_mismatch`, artifact, modelKey };
     }
     const winTotal = [...expected].reduce((sum, no) => sum + Number(probabilities[no]?.pWin || 0), 0);
     const placeTotal = [...expected].reduce((sum, no) => sum + Number(probabilities[no]?.pPlace || 0), 0);
@@ -1602,9 +1916,14 @@
     if (!Number.isFinite(winTotal) || Math.abs(winTotal - 1) > 1e-6
       || !Number.isFinite(placeTotal) || Math.abs(placeTotal - placeSlots) > 1e-6
       || !Number.isFinite(pairTotal) || Math.abs(pairTotal - 1) > 1e-6) {
-      return { status: "unavailable", reason: "v7_probability_mismatch", artifact };
+      return { status: "unavailable", reason: `${modelKey}_probability_mismatch`, artifact, modelKey };
     }
     const nameByNo = new Map(active.map((entry) => [String(engine.fact(entry, "no")), engine.fact(entry, "name")]));
+    const rankByNo = new Map(
+      [...expected]
+        .toSorted((a, b) => Number(probabilities[b]?.pWin || 0) - Number(probabilities[a]?.pWin || 0) || Number(a) - Number(b))
+        .map((no, idx) => [no, idx + 1]),
+    );
     const topPairs = Object.entries(raceArtifact.quinellaPairs || {})
       .map(([pairKey, probability]) => {
         const [a, b] = pairKey.split("-");
@@ -1617,24 +1936,42 @@
           method: "joint",
         };
       })
-      .sort((a, b) => b.probability - a.probability || a.pairKey.localeCompare(b.pairKey));
+      .toSorted((a, b) => b.probability - a.probability || a.pairKey.localeCompare(b.pairKey));
     return {
       status: "validated",
+      modelKey,
       artifact,
       raceArtifact,
       probabilities,
+      rankByNo,
       quinellaPairs: raceArtifact.quinellaPairs || {},
       topPairs,
       placeSlots,
       gammas: artifact.plackettLuceGammas || [1, 0.85, 0.78],
       modelVersion: artifact.modelVersion,
+      oosWinLogLoss: Number.isFinite(Number(artifact.oosWinLogLoss)) ? Number(artifact.oosWinLogLoss) : (modelKey === "v8" ? 2.1547 : 2.1628),
       trainingCutoff: artifact.trainingCutoff,
       featureSnapshotSha256: artifact.featureSnapshotSha256,
       calibrationStatus: "validated",
     };
   }
+  function getActiveModelView(race) {
+    const v8 = validateProspectiveArtifact(race, window.V8_PROSPECTIVE_REGISTRY?.[meetingDate], "v8");
+    const v7 = validateProspectiveArtifact(race, window.V7_PROSPECTIVE_REGISTRY?.[meetingDate], "v7");
+    const availableModels = [v8.status === "validated" ? "v8" : null, v7.status === "validated" ? "v7" : null].filter(Boolean);
+    let chosen = null;
+    if (state.modelChoice === "v7" && v7.status === "validated") chosen = v7;
+    else if (state.modelChoice === "v8" && v8.status === "validated") chosen = v8;
+    else if (v8.status === "validated") chosen = v8;
+    else if (v7.status === "validated") chosen = v7;
+    else chosen = v7.artifact ? v7 : v8;
+    return { ...chosen, availableModels };
+  }
+  function getV7ModelView(race) {
+    return getActiveModelView(race);
+  }
   function v7KellyView(race) {
-    const model = getV7ModelView(race);
+    const model = getActiveModelView(race);
     if (model.status !== "validated") return null;
     return {
       modelVersion: model.modelVersion,
@@ -1652,8 +1989,8 @@
       featureSnapshotSha256: model.featureSnapshotSha256,
     };
   }
-  function v7ModelOptions(race) {
-    const model = getV7ModelView(race);
+  function v7ModelOptions(race, preloadedModel = null) {
+    const model = preloadedModel || getActiveModelView(race);
     if (model.status !== "validated") return { model, options: [] };
     const quotes = latestMarketQuotes(race);
     const options = [];
@@ -1961,6 +2298,21 @@
       state.focusAfterRender = "advice-split";
       render();
     }
+    if (target.id === "advice-fraction" && race) {
+      state.kelly.fraction = Number(target.value) || 0.25;
+      refreshAdviceCard(race);
+      return;
+    }
+    if (target.id === "advice-min-edge" && race) {
+      state.kelly.minEdge = Number(target.value);
+      refreshAdviceCard(race);
+      return;
+    }
+    if (target.id === "advice-max-race" && race) {
+      state.kelly.maxRace = Number(target.value) || 0.05;
+      refreshAdviceCard(race);
+      return;
+    }
     if (target.id === "kelly-pool") {
       state.kelly.pool = target.value;
       state.focusAfterRender = "kelly-pool";
@@ -1969,23 +2321,23 @@
     if (target.id === "kelly-bankroll") {
       const val = Math.max(100, Math.round(Number(target.value) || 10000));
       state.kelly.bankroll = val;
-      state.focusAfterRender = "kelly-bankroll";
-      render();
+      if (race) refreshAdviceCard(race);
+      else render();
     }
     if (target.id === "kelly-fraction") {
       state.kelly.fraction = Number(target.value) || 0.25;
-      state.focusAfterRender = "kelly-fraction";
-      render();
+      if (race) refreshAdviceCard(race);
+      else render();
     }
     if (target.id === "kelly-min-edge") {
       state.kelly.minEdge = Number(target.value);
-      state.focusAfterRender = "kelly-min-edge";
-      render();
+      if (race) refreshAdviceCard(race);
+      else render();
     }
     if (target.id === "kelly-max-race") {
       state.kelly.maxRace = Number(target.value) || 0.05;
-      state.focusAfterRender = "kelly-max-race";
-      render();
+      if (race) refreshAdviceCard(race);
+      else render();
     }
     if (target.classList.contains("style-select") && race) {
       const id = target.dataset.id;
@@ -2312,6 +2664,65 @@
     if (!target) return;
     const action = target.dataset.action;
     const race = currentRace();
+    if (action === "switch-model") {
+      const next = target.dataset.model;
+      if (next === "v8" || next === "v7") {
+        state.modelChoice = next;
+        render();
+        notify(`已切換研究模型至 ${next.toUpperCase()}。`);
+      }
+      return;
+    }
+    if (action === "jump-race") {
+      const raceNo = Number(target.dataset.race);
+      const next = data.races.find((item) => item.no === raceNo);
+      if (next) goto(racePath(next));
+      return;
+    }
+    if (action === "select-advice-mode" && race) {
+      const mode = target.dataset.adviceMode;
+      if (["guarded", "kelly", "flat_ref"].includes(mode)) {
+        state.adviceMode = mode;
+        refreshAdviceCard(race);
+        notify(`已切換策略模式：${mode === "guarded" ? "精選主力護欄" : mode === "kelly" ? "理論分數 Kelly" : "模型平注參考"}。`);
+      }
+      return;
+    }
+    if (action === "copy-advice-summary" && race) {
+      const text = computeRaceAdviceSummary(race).copyText;
+      state.lastCopiedSummary = text;
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        Promise.resolve(navigator.clipboard.writeText(text)).catch(() => {});
+      }
+      notify(`已複製本場策略摘要：${text}`);
+      return;
+    }
+    if (action === "select-advice-tab" && race) {
+      state.adviceTab = target.dataset.adviceTab || "picks";
+      refreshAdviceCard(race);
+      return;
+    }
+    if (action === "advice-to-ticket") {
+      const pool = target.dataset.pool || "WIN";
+      const raceNo = target.dataset.race || String(race?.no || 1);
+      const horses = target.dataset.horses || "1";
+      const stake = Math.max(10, Number(target.dataset.stake) || 10);
+      state.pool = pool;
+      state.ticketValues = {
+        pool,
+        "race-0": String(raceNo),
+        "horses-0": horses,
+        "bankers-0": "",
+        stake: String(stake),
+        units: "1",
+        budget: String(Math.max(stake, 1000)),
+      };
+      state.plan = null;
+      state.ticketError = "";
+      goto("/research/tickets");
+      notify(`已將第 ${raceNo} 場 ${target.dataset.label || `${horses} ${pool}`}（HK$${stake}）帶入模擬注單試算。`);
+      return;
+    }
     if (action === "toggle-race-info") {
       state.raceInfoExpanded = !state.raceInfoExpanded;
       render();
