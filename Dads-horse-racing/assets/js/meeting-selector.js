@@ -99,6 +99,13 @@
           await loadScript(`assets/data/sheet-${date}.js`);
         } catch { /* A meeting may have no local workbook; ranking remains usable. */ }
       }
+      if (meta.hasV7Prospective) {
+        try {
+          await loadScript(`assets/data/v7-prospective-${date}.js`);
+        } catch {
+          /* The UI must fail closed with the artifact missing. */
+        }
+      }
       window.SHEET_DATA = window.SHEET_REGISTRY?.[date]?.meetingDate === date
         && window.SHEET_REGISTRY[date].rankingEligible === false
         ? window.SHEET_REGISTRY[date] : null;

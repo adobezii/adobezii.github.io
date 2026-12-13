@@ -52,7 +52,8 @@ window.MEETINGS_MANIFEST = {
       "importEnabled": true,
       "hasPostrace": false,
       "hasContext": true,
-      "hasSheet": false
+      "hasSheet": false,
+      "hasV7Prospective": true
     }
   ]
 };

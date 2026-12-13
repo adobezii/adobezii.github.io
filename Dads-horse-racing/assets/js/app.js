@@ -878,35 +878,53 @@
     const definition = ADVICE_POOLS.find(([code]) => code === pool);
     return adviceComboOption(rows, quotes, pool, definition[2], definition[3]);
   }
-  function renderBettingAdvice(race, rows) {
-    const quotes = latestMarketQuotes(race);
-    const bankroll = adviceBankrollValue() ?? 100;
-    const percents = adviceSplitPercents();
-    const plans = ADVICE_POOLS.map(([code], index) => ({ code, percent: percents[index], options: advicePoolOptions(race, rows, quotes, code).filter((option) => option.gap == null || option.gap >= 3) }));
-    const customTotal = percents.reduce((sum, value) => sum + value, 0);
-    const customValid = state.adviceSplit !== "custom" || customTotal === 100;
-    const appliedPercents = customValid ? percents : ADVICE_POOLS.map(([code]) => state.adviceCustomPercent[code]);
-    plans.forEach((plan, index) => { plan.percent = appliedPercents[index]; });
-    const eligible = plans.filter((plan) => plan.options.length);
-    const eligiblePercent = eligible.reduce((sum, plan) => sum + plan.percent, 0);
-    const poolAmounts = new Map(allocateIntegerWeights(eligible, eligible.map((plan) => plan.percent), eligiblePercent > 0 ? bankroll : 0).map(({ item, stake }) => [item.code, stake]));
-    plans.forEach((plan) => { plan.amount = poolAmounts.get(plan.code) || 0; });
-    const active = plans.find((plan) => plan.code === state.advicePool) || plans[0];
-    const optionAmounts = new Map(allocateIntegerWeights(active.options, active.options.map((option) => option.score), active.amount).map(({ item, stake }) => [item, stake]));
-    const allocated = plans.reduce((sum, plan) => sum + plan.amount, 0);
-    const input = `<label class="advice-bankroll" for="advice-bankroll">總投注額 HK$<input id="advice-bankroll" type="number" inputmode="numeric" min="10" max="100000" step="1" value="${bankroll}"></label>`;
-    const split = `<label class="advice-bankroll" for="advice-split">分配方式<select id="advice-split">${[["equal", "平均分配"], ["weighted", "獨贏位置偏重"], ["custom", "自訂百分比"]].map(([value, label]) => `<option value="${value}" ${state.adviceSplit === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>`;
-    const custom = state.adviceSplit === "custom" ? `<div class="advice-custom">${ADVICE_POOLS.map(([code, label]) => `<label>${label}<input id="advice-percent-${code}" class="advice-percent" data-pool="${code}" type="number" min="0" max="100" step="1" value="${state.adviceCustomDraft[code]}"></label>`).join("")}</div>${customValid ? "" : `<p class="advice-warning">百分比合計必須為 100</p>`}` : "";
-    const tabs = `<div class="advice-tabs">${plans.map((plan) => `<button type="button" id="advice-tab-${plan.code}" class="advice-tab ${plan.code === active.code ? "active" : ""}" data-advice-pool="${plan.code}">${ADVICE_POOLS.find(([code]) => code === plan.code)[1]} HK$${plan.amount}</button>`).join("")}</div>`;
-    const groups = active.code === "WIN" || active.code === "PLA"
-      ? [["研究領先", active.options.filter((option) => option.gap >= 3)], ["市場領先", active.options.filter((option) => option.gap <= -3)]]
-      : [[orderedLabel(active), active.options]];
-    const optionDetail = (option) => {
-      if (!option.profiles) return `${option.horses.map((item) => `研究 #${item.rank}`).join(" · ")}${option.marketRank ? ` · ${active.code === "PLA" ? "位置" : "獨贏"} #${option.marketRank}` : ""} · 研究分數 ${esc(option.score.toFixed(1))}`;
-      return option.profiles.map((profile) => `${profile.item.entry.no} ${profile.conditional ? "條件樣本" : "全部歷史"} ${profile.top3}/${profile.sample}`).join(" · ");
-    };
-    const body = active.options.length ? groups.filter(([, options]) => options.length).map(([title, options]) => `<div class="advice-group"><strong>${esc(title)}</strong>${options.map((option) => `<p><b>${option.horses.map((item) => `${item.entry.no} ${esc(item.entry.name)}`).join(option.ordered ? " → " : " + ")}</b><span>${optionDetail(option)} · ${option.quote == null ? "未提供" : esc(Number(option.quote).toFixed(2))} · HK$${optionAmounts.get(option)}</span></p>`).join("")}</div>`).join("") : `<p>暫未能比較</p>`;
-    return `<section class="advice-card"><h4>投注建議</h4>${input}${split}${custom}${tabs}<p>全部彩池可見注額合計 HK$${allocated}</p>${body}</section>`;
+  function renderBettingAdvice(race) {
+    const model = getV7ModelView(race);
+    const bankroll = Math.max(100, Math.round(Number(state.kelly.bankroll) || 10000));
+    const input = `<label class="advice-bankroll" for="advice-bankroll">研究本金 HK$<input id="advice-bankroll" type="number" inputmode="numeric" min="100" step="100" value="${bankroll}"></label>`;
+    if (model.status !== "validated") {
+      return `<section class="advice-card"><h4>投注建議 · V7</h4>${input}<div class="blocked">V7 當日推論不可用（${esc(model.reason || "missing_artifact")}）；不提供 heuristic 替代或注碼。</div></section>`;
+    }
+    const built = v7ModelOptions(race);
+    const alloc = window.KellyEngine?.allocateRace({
+      bankrollCents: Math.round(bankroll * 100),
+      calibrationStatus: "validated",
+      config: {
+        fraction: state.kelly.fraction,
+        minEdge: state.kelly.minEdge,
+        maxSingleFraction: state.kelly.maxSingle,
+        maxRaceFraction: state.kelly.maxRace,
+        unitCents: 1000,
+      },
+      options: built.options,
+    });
+    const modelHeader = `<div class="advice-model-meta"><span class="tag">${esc(model.modelVersion)}</span><span class="tag muted">cutoff ${esc(model.trainingCutoff)}</span><span class="tag muted">V7 research overlay</span></div>`;
+    if (!alloc) {
+      return `<section class="advice-card"><h4>投注建議 · V7</h4>${modelHeader}${input}<div class="blocked">KellyEngine 未載入；不提供注碼。</div></section>`;
+    }
+    const rows = alloc.allocations
+      .filter((row) => Number.isFinite(row.probability) && Number.isFinite(row.decimalOdds))
+      .sort((a, b) => (b.edge ?? -9) - (a.edge ?? -9) || (b.probability ?? 0) - (a.probability ?? 0))
+      .slice(0, 14);
+    const body = rows.length ? `<div class="table-wrap"><table class="advice-model-table"><caption class="sr-only">V7 投注建議及 Kelly 風控</caption><thead><tr><th>選項</th><th>機率</th><th>賠率</th><th>Edge</th><th>注碼</th><th>狀態</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${esc(row.label)}</td><td>${(row.probability * 100).toFixed(1)}%</td><td>${row.decimalOdds.toFixed(2)}</td><td>${row.edge == null ? "—" : `${row.edge >= 0 ? "+" : ""}${(row.edge * 100).toFixed(1)}%`}</td><td>${row.stakeCents > 0 ? money(row.stakeCents) : "HK$0"}</td><td>${esc(kellyReasonLabel(row.reason))}</td></tr>`).join("")}</tbody></table></div>` : '<div class="blocked">目前沒有可驗證的 WIN／PLA／QIN 賠率；不產生注碼。</div>';
+    const note = alloc.status === "ready"
+      ? `本場 V7 建議注碼 ${money(alloc.totalStakeCents)}（${(alloc.totalExposureFraction * 100).toFixed(2)}% 本金）；只供研究，不提交投注。`
+      : `V7 風控拒絕下注：${esc(kellyReasonLabel(alloc.reason))}。`;
+    return `<section class="advice-card"><h4>投注建議 · V7</h4>${modelHeader}${input}<div class="advice-summary">${note}</div>${body}<p class="panel-note">只使用 V7 的單一 pWin head；PLA／QIN 由同一 head 的 Plackett-Luce 聯合機率推導。QPL／FCT／TCE／TRI／FF／QTT 暫無合法概率。</p></section>`;
+  }
+  function kellyReasonLabel(reason) {
+    return ({
+      invalid_or_missing_odds: "缺少核實賠率",
+      below_min_edge: "低於 Edge 門檻",
+      negative_ev: "負期望值",
+      no_option_meets_edge_threshold: "沒有正 Edge 選項",
+      missing_verified_odds: "沒有核實賠率",
+      below_min_unit: "低於最小注碼單位",
+      uncalibrated_model: "模型未校準",
+      single_cap_applied: "單注上限",
+      race_cap_scaled: "單場上限縮放",
+      eligible: "符合條件",
+    })[reason] || reason || "不可用";
   }
   function refreshAdviceCard(race) {
     const card = typeof document.querySelector === "function" ? document.querySelector(".advice-card") : null;
@@ -1145,10 +1163,8 @@
     return `<section class="panel"><div class="panel-head"><div><h3>iHorse 公開頁對照</h3><p class="panel-note">第三方模型值，只供對照；不是官方資料，亦不會改變研究分數。</p></div><span class="tag">reference only</span></div><div class="table-wrap"><table><caption class="sr-only">iHorse 公開頁對照</caption><thead><tr><th>馬號</th><th>馬名</th><th>IH 指數</th><th>頁面顯示值</th><th>上仗獨贏落飛</th></tr></thead><tbody>${rows.map((runner) => `<tr><td>${esc(runner.horseNo)}</td><td>${esc(runner.name)}</td><td>${esc(runner.thirdParty.ihIndex.toFixed(1))}</td><td>${esc(runner.thirdParty.displayedWinProbability)}</td><td>${esc(runner.lastRace.win.changePct)}%</td></tr>`).join("")}</tbody></table></div></section>`;
   }
   let probabilitySeries = function probabilitySeries(race, analysis) {
-    const research = engine.analyzeV2 ? engine.analyzeV2(race, {
-      scenario: scenario(), asOf: data.source.capturedAt, useMarketBlend: false,
-    }) : null;
-    if (research?.calibrationStatus !== "validated") return { status: "unavailable" };
+    const research = getV7ModelView(race);
+    if (research.status !== "validated") return { status: "unavailable", reason: research.reason };
     const quotes = latestMarketQuotes(race);
     const odds = {};
     for (const item of analysis.allResults) {
@@ -1159,33 +1175,28 @@
     const complete = Object.keys(odds).length === analysis.allResults.length;
     const devig = complete ? window.MarketHeatEngine?.devigWinPower(odds) : null;
     const marketReady = devig?.status === "available" && Object.keys(devig.probs).length === analysis.allResults.length;
-    const alpha = Number(window.MODEL_CALIBRATION_V2?.models?.["ranking-v2-logit"]?.marketBlend?.alpha);
-    const blend = marketReady && alpha > 0 ? window.MarketHeatEngine.blendLogOdds(
-      Object.fromEntries(Object.entries(research.probabilities).map(([no, row]) => [no, row.pWin])),
-      devig.probs, alpha, 1,
-    ) : null;
     const rows = analysis.allResults.map((item) => {
       const no = String(engine.fact(item.entry, "no"));
       return {
         no, name: engine.fact(item.entry, "name"),
         research: research.probabilities[no]?.pWin,
         market: marketReady ? devig.probs[no] : null,
-        blend: blend ? blend[no] : null,
+        blend: null,
       };
     }).filter((row) => Number.isFinite(row.research));
     return { status: rows.length ? "available" : "unavailable", marketReady, rows };
   }
   function renderProbabilityComparison(race, analysis) {
     const series = probabilitySeries(race, analysis);
-    if (series.status !== "available") return `<section class="probability-chart"><h4>機率對照</h4><p>不足以繪圖</p></section>`;
+    if (series.status !== "available") return `<section class="probability-chart"><h4>機率對照</h4><p>市場未齊；V7 當日推論不可用</p></section>`;
     const scale = (key) => Math.max(...series.rows.map((row) => row[key]).filter(Number.isFinite), 0);
     const scales = { research: scale("research"), market: scale("market"), blend: scale("blend") };
     const tracks = [
-      ["research", "研究"],
-      ...(series.marketReady ? [["market", "市場"], ["blend", "65/35"]] : []),
+      ["research", "V7"],
+      ...(series.marketReady ? [["market", "市場"]] : []),
     ];
     const percent = (value) => `${(value * 100).toFixed(1)}%`;
-    const legend = state.probabilityLegendOpen ? `<div class="probability-legend"><span><i class="research"></i>研究機率</span>${series.marketReady ? "<span><i class=\"market\"></i>去水獨贏</span><span><i class=\"blend\"></i>65/35 混合</span>" : ""}<small>每條按該組最高值縮放，文字是實際百分比。</small></div>` : "";
+    const legend = state.probabilityLegendOpen ? `<div class="probability-legend"><span><i class="research"></i>V7 機率</span>${series.marketReady ? "<span><i class=\"market\"></i>去水獨贏</span>" : ""}<small>每條按該組最高值縮放，文字是實際百分比。</small></div>` : "";
     return `<section class="probability-chart"><div class="probability-head"><h4>機率對照</h4><button type="button" data-action="toggle-probability-legend" aria-expanded="${state.probabilityLegendOpen ? "true" : "false"}">${state.probabilityLegendOpen ? "收合圖例" : "顯示圖例"}</button></div>${legend}${series.marketReady ? "" : "<p>市場未齊</p>"}
       ${series.rows.map((row) => `<div class="probability-row"><strong>${esc(row.no)} ${esc(row.name)}</strong>${tracks.map(([key, label]) => `<span class="probability-track"><b>${label}</b><i class="${key}" style="width:${scales[key] > 0 ? row[key] / scales[key] * 100 : 0}%"></i><em>${percent(row[key])}</em></span>`).join("")}</div>`).join("")}</section>`;
   }
@@ -1271,10 +1282,7 @@
     const wpDiv = window.MarketHeatEngine && Object.keys(raceWinOddsMap).length && Object.keys(racePlaOddsMap).length
       ? window.MarketHeatEngine.winPlaceDivergence(raceWinOddsMap, racePlaOddsMap, race.entries.length >= 8 ? 3 : 2)
       : null;
-    const calV2 = engine.analyzeV2 ? engine.analyzeV2(race, {
-      scenario: scenario(), asOf: data.source.capturedAt,
-      winOddsMap: Object.keys(raceWinOddsMap).length ? raceWinOddsMap : null,
-    }) : null;
+    const calV2 = v7KellyView(race);
     const calV1 = engine.calibrateProbabilities ? engine.calibrateProbabilities(analysis, window.MODEL_CALIBRATION_V2) : null;
     const probMap = calV2?.calibrationStatus === "validated" ? calV2.probabilities
       : calV1?.calibrationStatus === "validated" ? calV1.probabilities : {};
@@ -1299,9 +1307,8 @@
   }
   function renderMultiPoolAndKellyPanel(race, analysis) {
     const kellyEngine = window.KellyEngine;
-    if (!engine.analyzeV2) return "";
-    const isCustom = analysis.modelVersion === "ranking-v1-custom";
     const quotes = marketQuoteSeries(race);
+    const latest = latestMarketQuotes(race);
     const raceWinOddsMap = {};
     const racePlaOddsMap = {};
     const raceQinOddsMap = {};
@@ -1312,15 +1319,12 @@
       if (Number.isFinite(wq)) raceWinOddsMap[String(n)] = wq;
       if (Number.isFinite(pq)) racePlaOddsMap[String(n)] = pq;
     }
-    for (const [key, series] of Object.entries(quotes)) {
-      if (!key.startsWith("QIN:")) continue;
-      const qv = series.at(-1)?.quote?.value?.value;
-      if (Number.isFinite(qv)) raceQinOddsMap[key.slice(4)] = qv;
+    for (const [key, snapshot] of Object.entries(latest)) {
+      if (!key.startsWith("QIN:combo-")) continue;
+      const qv = snapshot?.quote?.value?.value;
+      if (Number.isFinite(qv)) raceQinOddsMap[key.slice("QIN:combo-".length)] = qv;
     }
-    const calV2 = isCustom ? null : engine.analyzeV2(race, {
-      scenario: scenario(), asOf: data.source.capturedAt,
-      winOddsMap: Object.keys(raceWinOddsMap).length ? raceWinOddsMap : null,
-    });
+    const calV2 = v7KellyView(race);
     const validated = calV2?.calibrationStatus === "validated";
     const topQin = validated && calV2.quinellaProbabilities?.status === "validated"
       ? (calV2.quinellaProbabilities.topPairs || []).slice(0, 6) : [];
@@ -1369,7 +1373,7 @@
     let kellyBody = "";
     if (!kellyEngine) {
       kellyBody = `<div class="blocked">凱利計算模組未載入。</div>`;
-    } else if (isCustom || !validated) {
+    } else if (!validated) {
       kellyBody = `<div class="blocked">自訂權重（ranking-v1-custom）或未校準模型不允許計算凱利注碼；請恢復預設權重以啟用。</div>`;
     } else if (alloc.status === "unavailable") {
       kellyBody = `<div class="blocked">此場尚未載入 ${esc(pool)} 核實賠率（狀態：${esc(alloc.reason)}）。請先於「市場／來源」頁貼上或匯入賠率快照後再試算，系統不會使用假賠率。</div>`;
@@ -1577,6 +1581,110 @@
       if (rows[0]) latest[`${pool}:${["WIN", "PLA"].includes(pool) ? key.slice(6) : key}`] = rows[0];
     }
     return latest;
+  }
+  function getV7ModelView(race) {
+    const artifact = window.V7_PROSPECTIVE_REGISTRY?.[meetingDate];
+    const raceArtifact = artifact?.races?.find((item) => item.raceId === rid(race));
+    const active = race.entries.filter((entry) => entry.entryStatus !== "withdrawn");
+    const expected = new Set(active.map((entry) => String(engine.fact(entry, "no"))));
+    if (!artifact || artifact.meetingDate !== meetingDate || !raceArtifact) {
+      return { status: "unavailable", reason: "missing_v7_artifact", artifact: null };
+    }
+    const probabilities = raceArtifact.probabilities || {};
+    const actual = new Set(Object.keys(probabilities));
+    if (actual.size !== expected.size || [...expected].some((no) => !actual.has(no))) {
+      return { status: "unavailable", reason: "v7_starter_mismatch", artifact };
+    }
+    const winTotal = [...expected].reduce((sum, no) => sum + Number(probabilities[no]?.pWin || 0), 0);
+    const placeTotal = [...expected].reduce((sum, no) => sum + Number(probabilities[no]?.pPlace || 0), 0);
+    const pairTotal = Object.values(raceArtifact.quinellaPairs || {}).reduce((sum, p) => sum + Number(p || 0), 0);
+    const placeSlots = Number(raceArtifact.placeSlots) || (active.length >= 7 ? 3 : active.length >= 4 ? 2 : 1);
+    if (!Number.isFinite(winTotal) || Math.abs(winTotal - 1) > 1e-6
+      || !Number.isFinite(placeTotal) || Math.abs(placeTotal - placeSlots) > 1e-6
+      || !Number.isFinite(pairTotal) || Math.abs(pairTotal - 1) > 1e-6) {
+      return { status: "unavailable", reason: "v7_probability_mismatch", artifact };
+    }
+    const nameByNo = new Map(active.map((entry) => [String(engine.fact(entry, "no")), engine.fact(entry, "name")]));
+    const topPairs = Object.entries(raceArtifact.quinellaPairs || {})
+      .map(([pairKey, probability]) => {
+        const [a, b] = pairKey.split("-");
+        return {
+          pairKey,
+          horses: [Number(a), Number(b)],
+          names: [nameByNo.get(a) || `#${a}`, nameByNo.get(b) || `#${b}`],
+          probability: Number(probability),
+          fairOdds: Number(probability) > 1e-12 ? 1 / Number(probability) : null,
+          method: "joint",
+        };
+      })
+      .sort((a, b) => b.probability - a.probability || a.pairKey.localeCompare(b.pairKey));
+    return {
+      status: "validated",
+      artifact,
+      raceArtifact,
+      probabilities,
+      quinellaPairs: raceArtifact.quinellaPairs || {},
+      topPairs,
+      placeSlots,
+      gammas: artifact.plackettLuceGammas || [1, 0.85, 0.78],
+      modelVersion: artifact.modelVersion,
+      trainingCutoff: artifact.trainingCutoff,
+      featureSnapshotSha256: artifact.featureSnapshotSha256,
+      calibrationStatus: "validated",
+    };
+  }
+  function v7KellyView(race) {
+    const model = getV7ModelView(race);
+    if (model.status !== "validated") return null;
+    return {
+      modelVersion: model.modelVersion,
+      calibrationStatus: "validated",
+      probabilities: model.probabilities,
+      placeSlots: model.placeSlots,
+      quinellaProbabilities: {
+        status: "validated",
+        method: "joint",
+        gamma2: model.gammas[1] ?? 0.85,
+        pairs: model.quinellaPairs,
+        topPairs: model.topPairs,
+      },
+      trainingCutoff: model.trainingCutoff,
+      featureSnapshotSha256: model.featureSnapshotSha256,
+    };
+  }
+  function v7ModelOptions(race) {
+    const model = getV7ModelView(race);
+    if (model.status !== "validated") return { model, options: [] };
+    const quotes = latestMarketQuotes(race);
+    const options = [];
+    for (const entry of race.entries.filter((item) => item.entryStatus !== "withdrawn")) {
+      const no = String(engine.fact(entry, "no"));
+      const row = model.probabilities[no];
+      const name = engine.fact(entry, "name");
+      if (row && Number.isFinite(row.pWin)) {
+        options.push({
+          key: `${no}:WIN`, label: `${no}號 ${name} · WIN`, pool: "WIN",
+          probability: row.pWin, decimalOdds: quotes[`WIN:${no}`]?.quote?.value?.value,
+          calibrationStatus: "validated",
+        });
+      }
+      if (row && Number.isFinite(row.pPlace)) {
+        options.push({
+          key: `${no}:PLA`, label: `${no}號 ${name} · PLA`, pool: "PLA",
+          probability: row.pPlace, decimalOdds: quotes[`PLA:${no}`]?.quote?.value?.value,
+          calibrationStatus: "validated",
+        });
+      }
+    }
+    for (const pair of model.topPairs) {
+      options.push({
+        key: pair.pairKey, label: `${pair.horses[0]} × ${pair.horses[1]} · QIN`, pool: "QIN",
+        probability: pair.probability,
+        decimalOdds: quotes[`QIN:combo-${pair.pairKey}`]?.quote?.value?.value,
+        method: "joint", calibrationStatus: "validated",
+      });
+    }
+    return { model, options };
   }
   function validComboSnapshot(snapshot, runners) {
     const definition = ADVICE_POOLS.find(([code]) => code === snapshot.pool);
@@ -1963,9 +2071,9 @@
     const target = event.target;
     const race = currentRace();
     if (target.id === "advice-bankroll") {
-      const bankroll = adviceBankrollValue(target.value);
-      if (bankroll == null || bankroll === state.adviceBankroll) return;
-      state.adviceBankroll = bankroll;
+      const bankroll = Math.round(Number(target.value));
+      if (!Number.isFinite(bankroll) || bankroll < 100 || bankroll === state.kelly.bankroll) return;
+      state.kelly.bankroll = bankroll;
       if (race) refreshAdviceCard(race);
       return;
     }
