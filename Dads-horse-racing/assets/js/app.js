@@ -30,12 +30,14 @@
     compare: new Map(), notice: "", plan: null, review: null, pool: "QIN",
     ticketError: "", ticketBusy: false, ticketRevision: 0, ticketValues: {},     focusAfterRender: "", raceColumnsExpanded: false,
     raceInfoExpanded: false,     badgeLegendOpen: false, probabilityLegendOpen: false, expandedRunners: new Set(), selectedBreakdownKey: "",
+    analysisTab: "blend",
     adviceBankroll: 100, adviceSplit: "equal", advicePool: "WIN",
     kelly: { bankroll: 10000, fraction: 0.25, minEdge: 0.05, maxSingle: 0.02, maxRace: 0.05, pool: "WIN" },
     adviceCustomPercent: { WIN: 16, PLA: 14, QIN: 14, QPL: 14, FCT: 14, TCE: 14, TRI: 14 },
     adviceCustomDraft: { WIN: 16, PLA: 14, QIN: 14, QPL: 14, FCT: 14, TCE: 14, TRI: 14 },
     weatherScenario: "unknown",
     raceWetOnly: false,
+    runnerFilter: "",
     wetFinder: {
       open: false,
       surface: "all",
@@ -55,7 +57,6 @@
       data: window.HISTORICAL_WEATHER || null, job: null, error: "", polling: false,
     },
   };
-  let dialogTrigger = null;
   const esc = (x) => String(x ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const scoreText = (x) => Number.isFinite(x) ? x.toFixed(1) : "—";
   function numericSpread(values) {
@@ -797,7 +798,7 @@
   function adviceSingleOptions(rows, quotes, pool) {
     const eligible = rows.filter((item) => item.rank && Number.isFinite(item.score) && Number.isFinite(quotes[`${pool}:${item.entry.no}`]?.quote?.value?.value));
     if (!eligible.length) return [];
-    const marketRank = new Map([...eligible].sort((a, b) => quotes[`${pool}:${a.entry.no}`].quote.value.value - quotes[`${pool}:${b.entry.no}`].quote.value.value).map((item, index) => [item.entry.no, index + 1]));
+    const marketRank = new Map(eligible.toSorted((a, b) => quotes[`${pool}:${a.entry.no}`].quote.value.value - quotes[`${pool}:${b.entry.no}`].quote.value.value).map((item, index) => [item.entry.no, index + 1]));
     const ranked = eligible.map((item) => ({ item, gap: marketRank.get(item.entry.no) - item.rank }));
     const selected = [
       ...ranked.filter((item) => item.gap >= 3).sort((a, b) => b.gap - a.gap || a.item.rank - b.item.rank).slice(0, 3),
@@ -907,6 +908,22 @@
     const body = active.options.length ? groups.filter(([, options]) => options.length).map(([title, options]) => `<div class="advice-group"><strong>${esc(title)}</strong>${options.map((option) => `<p><b>${option.horses.map((item) => `${item.entry.no} ${esc(item.entry.name)}`).join(option.ordered ? " → " : " + ")}</b><span>${optionDetail(option)} · ${option.quote == null ? "未提供" : esc(Number(option.quote).toFixed(2))} · HK$${optionAmounts.get(option)}</span></p>`).join("")}</div>`).join("") : `<p>暫未能比較</p>`;
     return `<section class="advice-card"><h4>投注建議</h4>${input}${split}${custom}${tabs}<p>全部彩池可見注額合計 HK$${allocated}</p>${body}</section>`;
   }
+  function refreshAdviceCard(race) {
+    const card = typeof document.querySelector === "function" ? document.querySelector(".advice-card") : null;
+    if (!card) {
+      render();
+      return;
+    }
+    const input = document.getElementById("advice-bankroll");
+    const start = input?.selectionStart;
+    const end = input?.selectionEnd;
+    card.outerHTML = renderBettingAdvice(race, analyze(race).allResults);
+    const next = document.getElementById("advice-bankroll");
+    if (next) {
+      next.focus();
+      if (Number.isInteger(start) && Number.isInteger(end)) next.setSelectionRange(start, end);
+    }
+  }
   function orderedLabel(plan) {
     return plan.code === "FCT" || plan.code === "TCE" ? "研究名次順序" : "研究排名組合";
   }
@@ -926,9 +943,13 @@
       recent: (a, b) => (b.features.recentForm.value ?? -Infinity) - (a.features.recentForm.value ?? -Infinity),
     };
     if (sortFns[sort]) rows.sort(sortFns[sort]);
-    const displayRows = state.raceWetOnly
+    const wetRows = state.raceWetOnly
       ? rows.filter((item) => (wetSummaryForEntry(race, item.entry)?.totalSample || 0) > 0)
       : rows;
+    const needle = state.runnerFilter.trim().toLocaleLowerCase("zh-Hant-HK");
+    const displayRows = needle
+      ? wetRows.filter((item) => `${engine.fact(item.entry, "no")} ${engine.fact(item.entry, "name")} ${engine.fact(item.entry, "jockey")} ${engine.fact(item.entry, "trainer")}`.toLocaleLowerCase("zh-Hant-HK").includes(needle))
+      : wetRows;
     const raceQuotes = latestMarketQuotes(race);
     const flexibleColumns = [
       ["draw", rows.map((item) => Number(engine.fact(item.entry, "draw")))],
@@ -988,10 +1009,14 @@
       </div>
       ${state.raceInfoExpanded ? `<div class="context-strip">${infoItems.map(([k, v]) => `<div class="context-item"><span>${k}</span><strong>${esc(v)}</strong></div>`).join("")}</div>` : ""}
       <div class="workspace"><section class="panel race-table-panel ${state.raceColumnsExpanded ? "columns-expanded" : ""}">
-        <div class="panel-head"><div><h3>出賽表</h3><p class="panel-note">近績由新至舊；勾選 2–4 匹並列比較 · 雙層列顯示研究訊號、晨操與裝備紅綠燈</p></div><div class="race-controls"><button type="button" class="ghost-btn context-toggle" data-action="toggle-badge-legend" aria-expanded="${state.badgeLegendOpen ? "true" : "false"}">呢啲 badge 代表咩？</button><label class="wet-check"><input type="checkbox" id="race-wet-only" ${state.raceWetOnly ? "checked" : ""}> 只看落雨經驗</label><label class="sort-label">排序<select class="select" id="sort-select">${[["score", "研究訊號"], ["no", "馬號"], ["rating", "評分"], ["draw", "檔位"], ["weight", "負磅"], ["recent", "近績分數"]].map(([v, t]) => `<option value="${v}" ${sort === v ? "selected" : ""}>${t}</option>`).join("")}</select></label></div></div>
+        <div class="panel-head"><div><h3>出賽表</h3><p class="panel-note">近績由新至舊；勾選 2–4 匹並列比較 · 雙層列顯示研究訊號、晨操與裝備紅綠燈</p></div><div class="race-controls"><button type="button" class="ghost-btn context-toggle" data-action="toggle-badge-legend" aria-expanded="${state.badgeLegendOpen ? "true" : "false"}">呢啲 badge 代表咩？</button><label class="wet-check"><input type="checkbox" id="race-wet-only" ${state.raceWetOnly ? "checked" : ""}> 只看落雨經驗</label><label class="sort-label">找馬<input class="select runner-filter" id="runner-filter" type="search" value="${esc(state.runnerFilter)}" placeholder="馬號／馬名" aria-label="篩選馬匹"></label><label class="sort-label">排序<select class="select" id="sort-select">${[["score", "研究訊號"], ["no", "馬號"], ["rating", "評分"], ["draw", "檔位"], ["weight", "負磅"], ["recent", "近績分數"]].map(([v, t]) => `<option value="${v}" ${sort === v ? "selected" : ""}>${t}</option>`).join("")}</select></label></div></div>
         ${state.badgeLegendOpen ? `<div class="badge-legend"><span class="sig-badge green">研究 ≥70 / 減磅 / 落飛 ≥20% / 🟢 ≥1400首眼罩 / 快操Q5 / 新配備已試</span><span class="sig-badge amber">研究 40–69.9 / 客串騎師 / 🟡 短途首眼罩</span><span class="sig-badge rose">▲加磅 / 🔴 新配備未試（4.14% 勝率警示）/ 首半掩面箍</span><span class="sig-badge brown">落飛 ≥50%</span><span class="sig-badge blue">首距 / 🌧 濕地佳績</span><span class="sig-badge muted">資料不足 / 騎師親試（賠率已消化）</span></div>` : ""}
         ${renderTwgAuditBar()}
-        <div class="table-wrap" tabindex="0" aria-label="可橫向捲動的出賽表"><table class="runner-table"><caption class="sr-only">第 ${race.no} 場出賽及研究分數</caption><thead><tr>${[["select", "比較"], ["horse", "馬號／馬名"], ["draw", "檔"], ["weight", "負磅"], ["rating", "評分"], ["form", "近績（新→舊）"], ["win", "獨贏"], ["place", "位置"], ["score", "研究分數"], ["weighting", "觀測權重"]].map(([key, label], index) => `<th scope="col" data-column="${key}"${priorityColumns.has(key) ? " data-priority-column=\"true\"" : ""}${index < 2 ? ` class="sticky-col sticky-${index + 1}"` : ""}>${label}</th>`).join("")}</tr></thead><tbody>
+        <div class="table-wrap" tabindex="0" role="region" aria-labelledby="race-table-caption"><table class="runner-table" id="runner-table" aria-labelledby="race-table-caption"><caption id="race-table-caption" class="sr-only">第 ${race.no} 場出賽及研究分數</caption><thead><tr>${[["select", "比較"], ["horse", "馬號／馬名"], ["draw", "檔"], ["weight", "負磅"], ["rating", "評分"], ["form", "近績（新→舊）"], ["win", "獨贏"], ["place", "位置"], ["score", "研究分數"], ["weighting", "觀測權重"]].map(([key, label], index) => {
+          const sortable = ["draw", "weight", "rating", "form", "win", "place", "score", "weighting"].includes(key);
+          const sortDirection = sort === key ? (["draw", "no"].includes(key) ? "ascending" : "descending") : "";
+          return `<th scope="col" data-column="${key}" data-sort-key="${key}"${sortDirection ? ` aria-sort="${sortDirection}"` : ""}${priorityColumns.has(key) ? " data-priority-column=\"true\"" : ""}${index < 2 ? ` class="sticky-col sticky-${index + 1}"` : ""}>${sortable ? `<button type="button" class="sort-button" data-action="sort-column" data-sort-key="${key}" aria-description="Sortable">${label}<span class="sort-indicator" aria-hidden="true"></span></button>` : label}</th>`;
+        }).join("")}</tr></thead><tbody>
         ${displayRows.map((item) => {
           const e = item.entry;
           const rowId = eid(race, e);
@@ -1003,7 +1028,7 @@
           const quoteCell = (pool) => {
             const series = quotes[`${pool}:${no}`] || [];
             const current = series.at(-1);
-            const previous = [...series].reverse().find((snapshot) => Date.parse(snapshot.asOf) < Date.parse(current?.asOf || ""));
+            const previous = series.findLast((snapshot) => Date.parse(snapshot.asOf) < Date.parse(current?.asOf || ""));
             const value = current?.quote?.value?.value;
             const previousValue = previous?.quote?.value?.value;
             if (!Number.isFinite(value)) return `<span class="odds-quote"><strong>未提供</strong></span>`;
@@ -1019,8 +1044,8 @@
           const trackworkGear = signals?.getTrackworkGearSignal ? signals.getTrackworkGearSignal(meetingDate, race.no, no) : null;
           const badges = signals ? signals.computeRunnerBadges(race, item, { wetSummary, winSeries, trackworkGear }) : [];
           const isDrawerOpen = state.expandedRunners.has(rowId);
-          const lastStart = isDrawerOpen && signals ? signals.buildLastStartSummary(e) : null;
-          const twgDrawerHtml = isDrawerOpen && trackworkGear ? (() => {
+          const lastStart = signals ? signals.buildLastStartSummary(e) : null;
+          const twgDrawerHtml = trackworkGear ? (() => {
             const gearLabel = trackworkGear.gearKnown ? (trackworkGear.gearRaw || "無配備") : "未提供";
             const newTag = trackworkGear.gearNewTokens?.length ? `（新增 ${trackworkGear.gearNewTokens.join("/")} · ${trackworkGear.gearRehearsedInTw21d ? "晨操已試戴" : "晨操未試戴"}）` : "";
             const remTag = trackworkGear.gearRemovedTokens?.length ? `（除 ${trackworkGear.gearRemovedTokens.join("/")}）` : "";
@@ -1048,12 +1073,12 @@
             : "";
           const trialCount = Array.isArray(e.sameDistanceTrialWins) ? e.sameDistanceTrialWins.length : 0;
           const trialBtn = `<button type="button" class="sig-action-btn" data-action="trial-modal" data-race="${race.no}" data-horse="${no}">試閘${trialCount ? ` ${trialCount}` : ""}</button>`;
-          const mainRow = `<tr class="runner-row-main ${badges.length ? "has-subrow" : ""}"><td class="sticky-col sticky-1" data-column="select"><input type="checkbox" class="compare-check" data-id="${esc(rowId)}" aria-label="比較 ${esc(name)}" ${selection.includes(rowId) ? "checked" : ""}></td><td class="sticky-col sticky-2" data-column="horse"><button class="horse-link" data-action="horse" data-race="${race.no}" data-horse="${no}"><span class="horse-no">${esc(no)}</span> ${esc(name)}</button><span class="table-secondary"><button type="button" class="person-link" data-action="person" data-role="jockey" data-name="${esc(jName)}">${esc(jName)}</button> · <button type="button" class="person-link" data-action="person" data-role="trainer" data-name="${esc(tName)}">${esc(tName)}</button>${wetBadge ? ` · <em class="wet-tag">${esc(wetBadge)}</em>` : ""}</span></td><td data-column="draw">${esc(draw)}</td><td data-column="weight">${esc(weight)}</td><td data-column="rating">${esc(rating)}</td><td class="form" data-column="form">${esc(form)}</td><td class="odds-cell" data-column="win">${quoteCell("WIN")}</td><td class="odds-cell" data-column="place">${quoteCell("PLA")}</td><td class="score-cell" data-column="score">${scoreText(item.score)}<span class="table-secondary">${item.rank ? `場內 #${item.rank}` : "資料不足"}${item.features.connections.visitingJockey ? " · 客串騎師" : ""}</span></td><td data-column="weighting"><span class="data-chip ${item.confidence !== "高" ? "warn" : ""}">${scoreText(item.observedWeight)}%</span></td></tr>`;
+          const mainRow = `<tr class="runner-row-main ${badges.length ? "has-subrow" : ""}" data-runner-group="${esc(rowId)}"><td class="sticky-col sticky-1" data-column="select"><input type="checkbox" class="compare-check" data-id="${esc(rowId)}" aria-label="比較 ${esc(name)}" ${selection.includes(rowId) ? "checked" : ""}></td><td class="sticky-col sticky-2" data-column="horse"><button class="horse-link" data-action="horse" data-race="${race.no}" data-horse="${no}"><span class="horse-no">${esc(no)}</span> ${esc(name)}</button><span class="table-secondary"><button type="button" class="person-link" data-action="person" data-role="jockey" data-name="${esc(jName)}">${esc(jName)}</button> · <button type="button" class="person-link" data-action="person" data-role="trainer" data-name="${esc(tName)}">${esc(tName)}</button>${wetBadge ? ` · <em class="wet-tag">${esc(wetBadge)}</em>` : ""}</span></td><td data-column="draw" data-sort-value="${esc(draw)}">${esc(draw)}</td><td data-column="weight" data-sort-value="${esc(weight)}">${esc(weight)}</td><td data-column="rating" data-sort-value="${esc(rating)}">${esc(rating)}</td><td class="form" data-column="form" data-sort-value="${esc(form)}">${esc(form)}</td><td class="odds-cell" data-column="win" data-sort-value="${esc(Number(quotes[`WIN:${no}`]?.at(-1)?.quote?.value?.value ?? ""))}">${quoteCell("WIN")}</td><td class="odds-cell" data-column="place" data-sort-value="${esc(Number(quotes[`PLA:${no}`]?.at(-1)?.quote?.value?.value ?? ""))}">${quoteCell("PLA")}</td><td class="score-cell" data-column="score" data-sort-value="${esc(item.score ?? "")}">${scoreText(item.score)}<span class="table-secondary">${item.rank ? `場內 #${item.rank}` : "資料不足"}${item.features.connections.visitingJockey ? " · 客串騎師" : ""}</span></td><td data-column="weighting" data-sort-value="${esc(item.observedWeight ?? "")}"><span class="data-chip ${item.confidence !== "高" ? "warn" : ""}">${scoreText(item.observedWeight)}%</span></td></tr>`;
           const recStyle = manualRunningStyles[rowId];
           const currentStyle = (typeof recStyle === "string" ? recStyle : recStyle?.value) || (e.features?.runningStyle?.status === "manual_verified" ? e.features.runningStyle.value : "");
           const styleSelect = `<select class="style-select" data-id="${esc(rowId)}" aria-label="${esc(name)} 跑法覆核">${[["", "跑法：未覆核"], ["front", "領放"], ["prominent", "前置"], ["midfield", "居中"], ["closer", "後上"]].map(([v, t]) => `<option value="${v}" ${currentStyle === v ? "selected" : ""}>${t}</option>`).join("")}</select>`;
-          const subRow = `<tr class="runner-row-sub"><td colspan="10"><div class="badge-subrow">${badges.map((b) => `<span class="sig-badge ${esc(b.tone)}" title="${esc(b.title)}">${esc(b.text)}</span>`).join("")}${groupBtn}${trialBtn}${styleSelect}<button type="button" class="drawer-toggle-btn" data-action="toggle-runner-drawer" data-id="${esc(rowId)}" aria-expanded="${isDrawerOpen ? "true" : "false"}">${isDrawerOpen ? "收合上場 ▲" : "上場摘要 ▼"}</button></div></td></tr>`;
-          const drawerRow = isDrawerOpen ? `<tr class="inline-drawer-row"><td colspan="10"><div class="inline-drawer-box">${twgDrawerHtml}${lastStart ? `<div class="inline-drawer-meta"><span><strong>上場：</strong>${esc(lastStart.date)} ${esc(venueLabel(lastStart.venue))} ${esc(lastStart.distanceM ? `${lastStart.distanceM}米` : "")}</span><span><strong>名次：</strong>${esc(lastStart.placing ?? "—")}/${esc(lastStart.fieldSize ?? "—")}</span><span><strong>負磅：</strong>${esc(lastStart.carriedWeightLb ?? "—")} 磅 · 檔位 ${esc(lastStart.draw ?? "—")}</span><span><strong>場地：</strong>${esc(lastStart.going)} · 時間 ${esc(lastStart.finishTime)} · 末段 ${esc(lastStart.sectionalTime)}</span></div>${lastStart.rawText ? `<div class="inline-drawer-raw">${esc(lastStart.rawText)}</div>` : ""}` : `<span>尚無上場近績紀錄。</span>`}</div></td></tr>` : "";
+          const subRow = `<tr class="runner-row-sub" data-runner-group="${esc(rowId)}"><td colspan="10"><div class="badge-subrow">${badges.map((b) => `<span class="sig-badge ${esc(b.tone)}" title="${esc(b.title)}">${esc(b.text)}</span>`).join("")}${groupBtn}${trialBtn}${styleSelect}<button type="button" class="drawer-toggle-btn" data-action="toggle-runner-drawer" data-id="${esc(rowId)}" aria-expanded="${isDrawerOpen ? "true" : "false"}">${isDrawerOpen ? "收合上場 ▲" : "上場摘要 ▼"}</button></div></td></tr>`;
+          const drawerRow = `<tr class="inline-drawer-row" data-runner-group="${esc(rowId)}"${isDrawerOpen ? "" : " hidden"}><td colspan="10"><div class="inline-drawer-box">${twgDrawerHtml}${lastStart ? `<div class="inline-drawer-meta"><span><strong>上場：</strong>${esc(lastStart.date)} ${esc(venueLabel(lastStart.venue))} ${esc(lastStart.distanceM ? `${lastStart.distanceM}米` : "")}</span><span><strong>名次：</strong>${esc(lastStart.placing ?? "—")}/${esc(lastStart.fieldSize ?? "—")}</span><span><strong>負磅：</strong>${esc(lastStart.carriedWeightLb ?? "—")} 磅 · 檔位 ${esc(lastStart.draw ?? "—")}</span><span><strong>場地：</strong>${esc(lastStart.going)} · 時間 ${esc(lastStart.finishTime)} · 末段 ${esc(lastStart.sectionalTime)}</span></div>${lastStart.rawText ? `<div class="inline-drawer-raw">${esc(lastStart.rawText)}</div>` : ""}` : `<span>尚無上場近績紀錄。</span>`}</div></td></tr>`;
           return mainRow + subRow + drawerRow;
         }).join("") || '<tr><td colspan="10">本場沒有符合篩選條件的濕地經驗馬匹。</td></tr>'}</tbody></table></div>
         <div class="panel-foot"><span id="compare-count">已選 ${selection.length}／4 匹</span><button class="ghost-btn column-toggle" id="column-toggle" type="button" data-action="toggle-columns" aria-expanded="${state.raceColumnsExpanded ? "true" : "false"}">${state.raceColumnsExpanded ? "收回其餘欄位" : "顯示其餘欄位"}</button><button class="primary-btn" id="compare-button" data-action="compare" ${selection.length < 2 ? "disabled" : ""}>並列比較 →</button></div>
@@ -1064,20 +1089,31 @@
         ${renderProbabilityComparison(race, analysis)}
         ${analysis.warnings.map((w) => `<div class="notice">${esc(w)}</div>`).join("")}
         <div class="notice">主分析使用已驗證的 65% 市場、35% 研究混合；市場缺失時維持研究分數。分段時間、受阻紀錄及濕地表現經重跑回測後未達採用門檻，未納入正式模型。</div>
-        ${renderIhorseReference(race)}
-        ${renderOfficialTurf(race)}
-        ${renderMeetingContext(race)}
-        ${weightControls()}${renderWeatherContext(race, analysis)}<div class="explain"><strong>資料完整度不是預測準確度</strong><br>「高／中／低」只反映觀測權重；排名仍未經歷史驗證。缺值不補零，至少兩個維度及 40% 權重才顯示分數。</div>
+        <div class="explain"><strong>資料完整度不是預測準確度</strong><br>「高／中／低」只反映觀測權重；排名仍未經歷史驗證。缺值不補零，至少兩個維度及 40% 權重才顯示分數。</div>
 
         <button class="ghost-btn full-width" data-action="export-analysis">匯出本場研究 JSON</button>
         <button class="ghost-btn full-width" style="margin-top:8px" data-action="export-running-styles">匯出人工跑法覆核包 JSON（${Object.keys(manualRunningStyles).length} 匹）</button>
         ${storageRestricted ? `<div class="notice">本瀏覽器限制離線本地儲存，跑法覆核僅暫存本次分頁；離線前請務必點擊上方「匯出人工跑法覆核包 JSON」。</div>` : ""}
       </div></aside></div>
-      ${renderWeightedBlend(race, analysis)}
-      ${renderSevenDimBreakdown(race, analysis)}
-      ${renderMultiPoolAndKellyPanel(race, analysis)}
-      ${renderSheet(race, analysis)}
+      ${renderAnalysisDeck(race, analysis)}
       <p class="footnote">來源：官方馬簿 PDF 第 ${esc(race.page)} 頁及統計頁；文字層已核對，未作整份獨立人工視覺覆核。基準資料不含賽果。</p>`;
+  }
+  function renderAnalysisDeck(race, analysis) {
+    const panels = [
+      ["blend", "50/50 對照", renderWeightedBlend(race, analysis) || '<div class="blocked">此場沒有可對照的第三方資料。</div>'],
+      ["breakdown", "七維拆解", renderSevenDimBreakdown(race, analysis) || '<div class="blocked">此場沒有可用的七維拆解資料。</div>'],
+      ["kelly", "多池 Kelly", renderMultiPoolAndKellyPanel(race, analysis) || '<div class="blocked">此場沒有可用的多彩池資料。</div>'],
+      ["context", "天氣與來源", `${renderWeatherContext(race, analysis)}${renderOfficialTurf(race)}${renderMeetingContext(race)}${weightControls()}`],
+      ["sheet", "排位／歷史", renderSheet(race, analysis)],
+    ];
+    const active = panels.some(([key]) => key === state.analysisTab) ? state.analysisTab : "blend";
+    state.analysisTab = active;
+    return `<section class="analysis-deck panel" aria-label="單場深度分析">
+      <div class="analysis-tablist" role="tablist" aria-label="單場深度分析" focusgroup="tablist nomemory">
+        ${panels.map(([key, label]) => `<button type="button" id="analysis-tab-${key}" class="analysis-tab" role="tab" aria-selected="${key === active}" tabindex="${key === active ? "0" : "-1"}" data-action="select-analysis-tab" data-tab="${key}">${label}</button>`).join("")}
+      </div>
+      ${panels.map(([key, label, body]) => `<div id="analysis-panel-${key}" class="analysis-tabpanel" role="tabpanel" aria-labelledby="analysis-tab-${key}" data-tab-panel="${key}"${key === active ? "" : ' hidden="until-found"'}> <div class="tabpanel-inner">${body}</div></div>`).join("")}
+    </section>`;
   }
   function minMax100(values) {
     const finite = values.filter(Number.isFinite);
@@ -1105,7 +1141,7 @@
     const raceReference = reference?.meetingDate === meetingDate
       ? reference.races?.find((item) => item.raceNo === race.no) : null;
     if (!raceReference) return "";
-    const rows = [...raceReference.runners].sort((a, b) => b.thirdParty.ihIndex - a.thirdParty.ihIndex);
+    const rows = raceReference.runners.toSorted((a, b) => b.thirdParty.ihIndex - a.thirdParty.ihIndex);
     return `<section class="panel"><div class="panel-head"><div><h3>iHorse 公開頁對照</h3><p class="panel-note">第三方模型值，只供對照；不是官方資料，亦不會改變研究分數。</p></div><span class="tag">reference only</span></div><div class="table-wrap"><table><caption class="sr-only">iHorse 公開頁對照</caption><thead><tr><th>馬號</th><th>馬名</th><th>IH 指數</th><th>頁面顯示值</th><th>上仗獨贏落飛</th></tr></thead><tbody>${rows.map((runner) => `<tr><td>${esc(runner.horseNo)}</td><td>${esc(runner.name)}</td><td>${esc(runner.thirdParty.ihIndex.toFixed(1))}</td><td>${esc(runner.thirdParty.displayedWinProbability)}</td><td>${esc(runner.lastRace.win.changePct)}%</td></tr>`).join("")}</tbody></table></div></section>`;
   }
   let probabilitySeries = function probabilitySeries(race, analysis) {
@@ -1258,7 +1294,7 @@
       <div class="table-wrap" tabindex="0"><table class="breakdown-table"><caption class="sr-only">第 ${race.no} 場七維度評分明細</caption><thead><tr><th>馬號</th><th>馬名</th><th>研究總分</th><th>校準獨贏 / 位置</th><th>評級</th><th>條件</th><th>近績</th><th>磅／分</th><th>檔位</th><th>騎練</th><th>步速</th><th>市場</th></tr></thead><tbody>
       ${items.map((row) => `<tr class="breakdown-row ${selected && selected.key === row.key ? "selected" : ""}" data-action="select-breakdown" data-id="${esc(row.key)}"><td>${esc(row.no)}</td><td><strong>${esc(row.name)}</strong></td><td>${scoreText(row.item.score)}</td><td>${row.calEntry ? `${(row.calEntry.pWin * 100).toFixed(1)}%${Number.isFinite(row.calEntry.pPlace) ? ` / ${(row.calEntry.pPlace * 100).toFixed(1)}%` : ""}` : "未校準"}</td><td>${row.tier.stars ? "★".repeat(row.tier.stars) : "—"}</td>${row.dimensions.map((d) => `<td><span class="level-chip ${esc(d.level.key)}" title="${esc(d.summary)}">${esc(d.level.label)}</span></td>`).join("")}</tr>`).join("")}
       </tbody></table></div>
-      ${selected ? `<div class="dim-cards-wrap"><div class="dim-cards-head"><strong>${esc(selected.no)}號 ${esc(selected.name)} · 分項診斷明細</strong><span class="tag">總分 ${scoreText(selected.item.score)} · ${esc(selected.tier.label)}${selected.calEntry ? ` · 校準獨贏 ${(selected.calEntry.pWin * 100).toFixed(1)}%${Number.isFinite(selected.calEntry.pPlace) ? ` · 位置 ${(selected.calEntry.pPlace * 100).toFixed(1)}%` : ""}` : ""}</span></div><div class="dim-cards-grid">${selected.dimensions.map((d) => `<div class="dim-card"><div class="dim-card-top"><span>${esc(d.icon)} ${esc(d.label)}</span><span class="level-chip ${esc(d.level.key)}">${esc(d.level.label)}</span></div><p>${esc(d.summary)}</p><small>樣本數：${esc(d.sampleSize)}</small></div>`).join("")}</div></div>` : ""}
+      ${items.map((row) => `<div class="dim-cards-wrap" data-dim-cards="${esc(row.key)}"${selected?.key === row.key ? "" : " hidden"}><div class="dim-cards-head"><strong>${esc(row.no)}號 ${esc(row.name)} · 分項診斷明細</strong><span class="tag">總分 ${scoreText(row.item.score)} · ${esc(row.tier.label)}${row.calEntry ? ` · 校準獨贏 ${(row.calEntry.pWin * 100).toFixed(1)}%${Number.isFinite(row.calEntry.pPlace) ? ` · 位置 ${(row.calEntry.pPlace * 100).toFixed(1)}%` : ""}` : ""}</span></div><div class="dim-cards-grid">${row.dimensions.map((d) => `<div class="dim-card"><div class="dim-card-top"><span>${esc(d.icon)} ${esc(d.label)}</span><span class="level-chip ${esc(d.level.key)}">${esc(d.level.label)}</span></div><p>${esc(d.summary)}</p><small>樣本數：${esc(d.sampleSize)}</small></div>`).join("")}</div></div>`).join("")}
     </section>`;
   }
   function renderMultiPoolAndKellyPanel(race, analysis) {
@@ -1442,9 +1478,8 @@
     const prof = bucket?.[name] || null;
     const roleLabel = role === "jockey" ? "騎師檔案" : "練馬師檔案";
     const partnerLabel = role === "jockey" ? "練馬師" : "騎師";
-    dialogTrigger = document.activeElement;
     dialog.innerHTML = `<div class="drawer-card"><button class="drawer-close" data-action="close-dialog" aria-label="關閉檔案">×</button>
-      <div class="eyebrow">${esc(roleLabel)} · ENTITY PROFILES</div><h3 id="horse-title">${esc(name)}</h3>
+      <div class="eyebrow">${esc(roleLabel)} · ENTITY PROFILES</div><h1 id="horse-title" class="drawer-title">${esc(name)}</h1>
       ${prof ? `
         <p class="race-subtitle">跨 ${esc(profiles.sourceMeetings)} 賽日官方賽果統計（截至 ${esc(profiles.latestMeetingDate)}）</p>
         <div class="kpi-mini-grid">
@@ -1466,9 +1501,8 @@
     const list = (kind === "owner" ? groups.owners : groups.trainers).get(name) || [];
     const titlePrefix = kind === "owner" ? "馬主放大鏡" : "同倉出賽放大鏡";
     const prof = kind === "stable" ? window.ENTITY_PROFILES_V1?.trainers?.[name] : null;
-    dialogTrigger = document.activeElement;
     dialog.innerHTML = `<div class="drawer-card"><button class="drawer-close" data-action="close-dialog" aria-label="關閉放大鏡">×</button>
-      <div class="eyebrow">${esc(titlePrefix)} · ${esc(meetingDate)}</div><h3 id="horse-title">${esc(name)}</h3>
+      <div class="eyebrow">${esc(titlePrefix)} · ${esc(meetingDate)}</div><h1 id="horse-title" class="drawer-title">${esc(name)}</h1>
       <p class="race-subtitle">同日共派出 ${list.length} 匹正選馬出賽</p>
       <div class="pill-links">${[...new Set(list.map((x) => x.raceNo))].map((rno) => `<a href="#${home}/races/${rno}" data-action="close-dialog">第 ${rno} 場</a>`).join("")}</div>
       ${prof ? `<div class="kpi-mini-grid">${[["本季出賽", prof.kpis.starts], ["本季冠軍", prof.kpis.wins], ["本季勝率", `${prof.kpis.winRate}%`]].map(([k, v]) => `<div class="kpi-mini-card"><span>${k}</span><strong>${esc(v)}</strong></div>`).join("")}</div>` : ""}
@@ -1483,9 +1517,8 @@
     const e = race.entries.find((x) => x.no === Number(no));
     if (!e) return;
     const trials = Array.isArray(e.sameDistanceTrialWins) ? e.sameDistanceTrialWins : (Array.isArray(e.trials) ? e.trials : []);
-    dialogTrigger = document.activeElement;
     dialog.innerHTML = `<div class="drawer-card"><button class="drawer-close" data-action="close-dialog" aria-label="關閉試閘明細">×</button>
-      <div class="eyebrow">BARRIER TRIALS · RACE ${race.no}</div><h3 id="horse-title">${e.no}號 ${esc(e.name)} · 試閘明細</h3>
+      <div class="eyebrow">BARRIER TRIALS · RACE ${race.no}</div><h1 id="horse-title" class="drawer-title">${e.no}號 ${esc(e.name)} · 試閘明細</h1>
       ${trials.length ? `<div class="drawer-section"><div class="table-wrap"><table><thead><tr><th>日期</th><th>途程</th><th>走位</th><th>時間</th><th>場地</th><th>騎師</th></tr></thead><tbody>
         ${trials.map((t) => `<tr><td>${esc(t.date)}</td><td>${esc(t.distanceM)}m</td><td>${esc(t.runningPos)}</td><td>${esc(t.time)}</td><td>${esc(t.going)}</td><td>${esc(t.jockey)}</td></tr>`).join("")}
       </tbody></table></div></div>` : `<div class="blocked">此賽日官方馬簿 PDF 尚未結構化獨立試閘明細表；系統恪守零造假原則，不補造試閘數據。</div>`}
@@ -1510,9 +1543,8 @@
         ${prof.weightTrend.length ? `<details class="payout-details"><summary>排位體重變化（近 ${prof.weightTrend.length} 仗）</summary><div class="table-wrap"><table><thead><tr><th>日期</th><th>場次</th><th>排位體重</th><th>變化</th></tr></thead><tbody>${prof.weightTrend.map((w) => `<tr><td>${esc(w.date)}</td><td>R${w.raceNo}</td><td>${w.bodyWeight} 磅</td><td>${w.delta > 0 ? `▲ +${w.delta}` : w.delta < 0 ? `▼ ${w.delta}` : "—"}</td></tr>`).join("")}</tbody></table></div></details>` : ""}
         <details class="payout-details"><summary>本季官方賽果全紀錄（${prof.history.length}）</summary><div class="table-wrap"><table><thead><tr><th>日期</th><th>路程</th><th>名次</th><th>走位</th><th>時間</th><th>賠率</th></tr></thead><tbody>${prof.history.map((h) => `<tr><td>${esc(h.date)}</td><td>${esc(venueLabel(h.venue))} ${h.distance}m</td><td>${esc(h.positionText)}</td><td>${esc((h.runningPositions || []).join("-") || "—")}</td><td>${esc(h.finishTime)}</td><td>${h.winOdds ?? "—"}</td></tr>`).join("")}</tbody></table></div></details>
       </div>` : "";
-    dialogTrigger = document.activeElement;
     dialog.innerHTML = `<div class="drawer-card"><button class="drawer-close" data-action="close-dialog" aria-label="關閉馬匹詳情">×</button>
-      <div class="eyebrow">RACE ${race.no} · HORSE ${e.no} · ${esc(e.code)}</div><h3 id="horse-title">${esc(e.name)}</h3><p class="race-subtitle">${esc(e.jockey)} · ${esc(e.trainer)}</p>
+      <div class="eyebrow">RACE ${race.no} · HORSE ${e.no} · ${esc(e.code)}</div><h1 id="horse-title" class="drawer-title">${esc(e.name)}</h1><p class="race-subtitle">${esc(e.jockey)} · ${esc(e.trainer)}</p>
       ${profHtml}
       <div class="drawer-section"><h4>研究分數 ${scoreText(item.score)}</h4><p class="panel-note">基準 ${scoreText(item.baselineScore)}／情境 ${scoreText(item.scenarioScore)} · 觀測權重 ${scoreText(item.observedWeight)}%</p>
       ${Object.keys(labels).map((key) => { const f = item.features[key]; return `<div class="feature-row"><div><strong>${labels[key]}</strong><span>${scoreText(item.subs[key])}</span></div><div class="bar"><i style="width:${item.subs[key] ?? 0}%"></i></div><p>${esc(f.note)}</p><small>狀態：${f.value == null ? "缺失" : "由官方資料衍生的研究分數"} · PDF ${[...new Set(f.sourceRefs.map((r) => r.page).filter(Boolean))].join("、") || "—"} 頁</small></div>`; }).join("")}</div>
@@ -1523,7 +1555,7 @@
         <div class="table-wrap"><table><thead><tr><th>日期</th><th>場地／表面</th><th>途程</th><th>場地狀況</th><th>名次</th><th>來源</th></tr></thead><tbody>${wet.records.map((rec) => `<tr><td>${esc(rec.date || "—")}</td><td>${esc(venueLabel(rec.venue) || "—")} ${esc(rec.surface === "TURF" ? "草地" : "全天候")}</td><td>${esc(rec.distanceM ? `${rec.distanceM}m` : "—")}</td><td>${esc(rec.going)}</td><td>${rec.placing}／${rec.fieldSize}</td><td>${esc(rec.source === "official_db" ? "官方賽果庫" : "近五仗")}</td></tr>`).join("")}</tbody></table></div>`;
       })()}</div>
       <div class="drawer-section"><h4>近績 · 新至舊</h4><div class="table-wrap"><table><thead><tr><th>日期</th><th>名次／出馬數</th><th>途程</th></tr></thead><tbody>${(e.formLines || []).map((l) => `<tr><td>${esc(engine.value(l.date))}</td><td>${esc(engine.value(l.placing))}／${esc(engine.value(l.fieldSize))}</td><td>${esc(engine.value(l.distanceM))}m</td></tr>`).join("") || '<tr><td colspan="3">沒有可用本地往績</td></tr>'}</tbody></table></div></div>
-      <div class="drawer-section"><h4>逐欄来源與狀態</h4><dl>${Object.entries(e.fields || {}).map(([key, f]) => `<dt>${esc(({ no: "馬號", name: "馬名", code: "烙印", draw: "檔位", weight: "負磅", rating: "評分", form: "近績", jockey: "騎師", trainer: "練馬師" })[key] || key)} · ${esc(f.status)}</dt><dd>${esc(f.value)}<small class="table-secondary">PDF 第 ${esc(f.sourceRefs?.[0]?.page)} 頁 · 原值：${esc(f.sourceRefs?.[0]?.rawValue)}</small></dd>`).join("")}</dl><p class="footnote">${(e.flags || []).map(esc).join("、") || "未擷取額外披露；不代表沒有傷患或其他提示。"}</p></div></div>`;
+      <div class="drawer-section"><h4>逐欄來源與狀態</h4><dl>${Object.entries(e.fields || {}).map(([key, f]) => `<dt>${esc(({ no: "馬號", name: "馬名", code: "烙印", draw: "檔位", weight: "負磅", rating: "評分", form: "近績", jockey: "騎師", trainer: "練馬師" })[key] || key)} · ${esc(f.status)}</dt><dd>${esc(f.value)}<small class="table-secondary">PDF 第 ${esc(f.sourceRefs?.[0]?.page)} 頁 · 原值：${esc(f.sourceRefs?.[0]?.rawValue)}</small></dd>`).join("")}</dl><p class="footnote">${(e.flags || []).map(esc).join("、") || "未擷取額外披露；不代表沒有傷患或其他提示。"}</p></div></div>`;
     dialog.showModal();
     dialog.querySelector("button").focus();
   }
@@ -1725,7 +1757,7 @@
   function renderRacePostrace(race, record, statusRow) {
     const result = record?.resultSnapshot;
     const metrics = record ? reviewRaceMetrics(race, record) : null;
-    const placings = [...(result?.placings || [])].sort((a, b) => a.position - b.position);
+    const placings = (result?.placings || []).toSorted((a, b) => a.position - b.position);
     const rows = placings.length
       ? placings.slice(0, 4).map((placing) => `<span class="result-place"><b>${esc(placing.position)}</b>${esc(resultHorseName(race, placing.horseNo))} <small>(${esc(placing.horseNo)})</small></span>`).join("")
       : '<span class="panel-note">尚未有可顯示名次。</span>';
@@ -1929,12 +1961,27 @@
   });
   root.addEventListener("input", (event) => {
     const target = event.target;
+    const race = currentRace();
     if (target.id === "advice-bankroll") {
       const bankroll = adviceBankrollValue(target.value);
       if (bankroll == null || bankroll === state.adviceBankroll) return;
       state.adviceBankroll = bankroll;
-      state.focusAfterRender = "advice-bankroll";
-      render();
+      if (race) refreshAdviceCard(race);
+      return;
+    }
+    if (target.id === "runner-filter") {
+      state.runnerFilter = target.value || "";
+      const needle = state.runnerFilter.trim().toLocaleLowerCase("zh-Hant-HK");
+      const table = document.getElementById("runner-table");
+      const groups = new Map();
+      for (const row of table?.querySelectorAll?.("[data-runner-group]") || []) {
+        if (!groups.has(row.dataset.runnerGroup)) groups.set(row.dataset.runnerGroup, []);
+        groups.get(row.dataset.runnerGroup).push(row);
+      }
+      for (const rows of groups.values()) {
+        const text = rows[0]?.textContent?.toLocaleLowerCase("zh-Hant-HK") || "";
+        for (const row of rows) row.hidden = Boolean(needle) && !text.includes(needle);
+      }
       return;
     }
     if (target.classList.contains("advice-percent")) {
@@ -1944,8 +1991,7 @@
       const total = Object.values(state.adviceCustomDraft).reduce((sum, value) => sum + value, 0);
       if (total === 100) state.adviceCustomPercent = { ...state.adviceCustomDraft };
       state.adviceSplit = "custom";
-      state.focusAfterRender = target.id;
-      render();
+      if (race) refreshAdviceCard(race);
       return;
     }
     if (target.closest("#ticket-form") && target.name) {
@@ -2028,7 +2074,112 @@
       if (route().path === "/research/tickets") render();
     }
   }
+  function activateAnalysisTab(key, { focus = false } = {}) {
+    if (!["blend", "breakdown", "kelly", "context", "sheet"].includes(key)) return;
+    state.analysisTab = key;
+    if (typeof document.querySelectorAll !== "function") {
+      render();
+      return;
+    }
+    for (const tab of document.querySelectorAll("[data-action='select-analysis-tab']")) {
+      const active = tab.dataset.tab === key;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      if (active && focus) tab.focus();
+    }
+    for (const panel of document.querySelectorAll("[data-tab-panel]")) {
+      const active = panel.dataset.tabPanel === key;
+      if (active) panel.removeAttribute("hidden");
+      else panel.setAttribute("hidden", "until-found");
+    }
+  }
+
+  function sortRunnerTable(key, button) {
+    const table = document.getElementById("runner-table");
+    const tbody = table?.querySelector?.("tbody");
+    if (!tbody || typeof tbody.querySelectorAll !== "function") {
+      render();
+      return;
+    }
+    const th = table.querySelector(`th[data-sort-key="${key}"]`);
+    const current = th?.getAttribute("aria-sort");
+    const direction = current === "ascending" ? "descending" : "ascending";
+    const collator = new Intl.Collator("zh-Hant-HK", { numeric: true, sensitivity: "base" });
+    const groups = new Map();
+    for (const row of tbody.querySelectorAll("[data-runner-group]")) {
+      const id = row.dataset.runnerGroup;
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(row);
+    }
+    const ordered = [...groups.values()].toSorted((left, right) => {
+      const a = left[0].querySelector?.(`[data-column="${key}"]`)?.dataset.sortValue ?? "";
+      const b = right[0].querySelector?.(`[data-column="${key}"]`)?.dataset.sortValue ?? "";
+      const aNum = Number(a), bNum = Number(b);
+      const result = Number.isFinite(aNum) && Number.isFinite(bNum) ? aNum - bNum : collator.compare(String(a), String(b));
+      return direction === "ascending" ? result : -result;
+    });
+    for (const group of ordered) for (const row of group) tbody.appendChild(row);
+    for (const header of table.querySelectorAll("th[data-sort-key]")) header.removeAttribute("aria-sort");
+    th?.setAttribute("aria-sort", direction);
+    notify(`已按${th?.textContent?.trim() || key}${direction === "ascending" ? "遞增" : "遞減"}排序，共 ${groups.size} 匹。`);
+  }
+
+  function toggleRunnerDrawer(id) {
+    if (state.expandedRunners.has(id)) state.expandedRunners.delete(id);
+    else state.expandedRunners.add(id);
+    const table = document.getElementById("runner-table");
+    const rows = table?.querySelectorAll?.("[data-runner-group]");
+    if (!rows) {
+      render();
+      return;
+    }
+    const group = [...rows].filter((row) => row.dataset.runnerGroup === id);
+    const drawer = group.find((row) => row.classList.contains("inline-drawer-row"));
+    const button = group.find((row) => row.classList.contains("runner-row-sub"))?.querySelector?.("[data-action='toggle-runner-drawer']");
+    if (!drawer) {
+      render();
+      return;
+    }
+    const open = state.expandedRunners.has(id);
+    drawer.hidden = !open;
+    button?.setAttribute("aria-expanded", String(open));
+    if (button) button.textContent = open ? "收合上場 ▲" : "上場摘要 ▼";
+    notify(open ? "已展開該匹馬的上場摘要。" : "已收合上場摘要。");
+  }
+
+  function selectBreakdown(id) {
+    state.selectedBreakdownKey = id || "";
+    if (typeof document.querySelectorAll === "function") {
+      for (const row of document.querySelectorAll("[data-action='select-breakdown']")) {
+        row.classList.toggle("selected", row.dataset.id === state.selectedBreakdownKey);
+      }
+      for (const cards of document.querySelectorAll("[data-dim-cards]")) {
+        cards.hidden = cards.dataset.dimCards !== state.selectedBreakdownKey;
+      }
+      notify("已更新七維拆解馬匹。");
+      return;
+    }
+    render();
+  }
+
   document.addEventListener("click", (event) => {
+    const themeChoice = event.target.closest?.("[data-theme-choice]");
+    if (themeChoice) {
+      window.__setColorScheme?.(themeChoice.dataset.themeChoice);
+      themeChoice.closest?.("[popover]")?.hidePopover?.();
+      notify(themeChoice.dataset.themeChoice === "system" ? "外觀已跟隨系統。" : `外觀已切換為${themeChoice.dataset.themeChoice === "dark" ? "深色" : "淺色"}。`);
+      return;
+    }
+    const sortButton = event.target.closest?.("[data-action='sort-column']");
+    if (sortButton) {
+      sortRunnerTable(sortButton.dataset.sortKey, sortButton);
+      return;
+    }
+    const analysisTab = event.target.closest?.("[data-action='select-analysis-tab']");
+    if (analysisTab) {
+      activateAnalysisTab(analysisTab.dataset.tab, { focus: true });
+      return;
+    }
     if (event.target.closest("[data-action='toggle-wet-finder']")) {
       state.wetFinder.open = !state.wetFinder.open;
       state.focusAfterRender = "toggle-wet-finder";
@@ -2071,15 +2222,12 @@
     if (action === "toggle-runner-drawer") {
       const id = target.dataset.id;
       if (id) {
-        if (state.expandedRunners.has(id)) state.expandedRunners.delete(id);
-        else state.expandedRunners.add(id);
-        render();
+        toggleRunnerDrawer(id);
       }
       return;
     }
     if (action === "select-breakdown") {
-      state.selectedBreakdownKey = target.dataset.id || "";
-      render();
+      selectBreakdown(target.dataset.id || "");
       return;
     }
     if (action === "home") {
@@ -2156,8 +2304,63 @@
       download(`research-${meetingDate}-r${race.no}.json`, JSON.stringify(out, null, 2));
     }
   });
-  dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
-  dialog.addEventListener("close", () => { if (dialogTrigger?.isConnected) dialogTrigger.focus(); });
+  let dialogPress = null;
+  if (typeof HTMLDialogElement === "undefined" || !("closedBy" in HTMLDialogElement.prototype)) {
+    dialog.addEventListener("pointerdown", (event) => {
+      if (event.target === dialog) dialogPress = { x: event.clientX, y: event.clientY };
+    });
+    dialog.addEventListener("pointerup", (event) => {
+      if (!dialogPress || event.target !== dialog) {
+        dialogPress = null;
+        return;
+      }
+      const moved = Math.abs(event.clientX - dialogPress.x) + Math.abs(event.clientY - dialogPress.y);
+      if (moved < 8) dialog.close();
+      dialogPress = null;
+    });
+  }
+  document.addEventListener("keydown", (event) => {
+    const target = event.target;
+    const tag = target?.tagName?.toLowerCase?.() || "";
+    if (event.key === "Escape") {
+      if (dialog.open) dialog.close();
+      else if (state.raceWetOnly) {
+        state.raceWetOnly = false;
+        render();
+      }
+      return;
+    }
+    const tab = target?.closest?.("[role='tab']");
+    if (tab && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      const tabs = [...document.querySelectorAll?.("[role='tab']") || []];
+      const index = tabs.indexOf(tab);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+        : tabs[(index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+      next?.click?.();
+      return;
+    }
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(tag.toUpperCase()) || target?.isContentEditable || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "/") {
+      event.preventDefault();
+      document.getElementById("runner-filter")?.focus();
+    } else if (event.key === "[" || event.key === "]") {
+      const race = currentRace();
+      if (!race) return;
+      const index = data.races.findIndex((item) => item.no === race.no);
+      const next = data.races[index + (event.key === "]" ? 1 : -1)];
+      if (next) goto(racePath(next));
+    }
+  });
+  const topbar = typeof document.querySelector === "function" ? document.querySelector(".topbar") : null;
+  if (topbar && !window.CSS?.supports?.("container-type", "scroll-state")) {
+    let lastScroll = window.scrollY || 0;
+    window.addEventListener("scroll", () => {
+      const current = window.scrollY || 0;
+      topbar.classList.toggle("is-hidden", current > lastScroll && current > 96 && !topbar.contains(document.activeElement));
+      lastScroll = current;
+    }, { passive: true });
+  }
   window.addEventListener("hashchange", render);
   window.HORSE_RACING_RANKING = { weights: engine.WEIGHTS, analyze: engine.analyze };
   window.reviewComparisonForTest = reviewComparisonForTest;

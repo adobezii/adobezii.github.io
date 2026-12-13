@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="color-scheme" content="light dark">
+  <script src="assets/js/theme-init.js"></script>
   <title>谷研 · 香港賽馬預測分析</title>
   <meta name="description" content="香港賽馬多賽日本地 PDF 研究分析工具">
   <link rel="stylesheet" href="assets/css/app.css">
@@ -31,6 +33,16 @@
           <option value="2026-12-13" selected>2026-12-13</option>
         </select>
         <span id="meeting-meta"></span>
+        <button class="ghost-btn theme-trigger" type="button" popovertarget="desk-prefs-popover" aria-label="開啟外觀設定">設定</button>
+        <div id="desk-prefs-popover" class="prefs-popover" popover>
+          <strong>外觀</strong>
+          <p>跟隨系統，或固定淺色／深色。</p>
+          <div class="prefs-options">
+            <button type="button" class="ghost-btn" data-theme-choice="system">跟隨系統</button>
+            <button type="button" class="ghost-btn" data-theme-choice="light">淺色</button>
+            <button type="button" class="ghost-btn" data-theme-choice="dark">深色</button>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -42,7 +54,7 @@
       <span id="source-footer">正在載入本地 PDF 資料…</span>
     </footer>
   </div>
-  <dialog id="horse-dialog" aria-labelledby="horse-title"></dialog>
+  <dialog id="horse-dialog" closedby="any" aria-labelledby="horse-title"></dialog>
   <script src="assets/js/ranking.js"></script>
   <script src="assets/js/racecard-signals.js"></script>
   <script src="assets/js/market-heat.js"></script>
