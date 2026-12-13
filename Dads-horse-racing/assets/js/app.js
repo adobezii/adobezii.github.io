@@ -59,6 +59,10 @@
     historicalWeather: {
       data: window.HISTORICAL_WEATHER || null, job: null, error: "", polling: false,
     },
+    autoWatch: {
+      status: null, versionHash: "", busy: false, polling: false, timerId: null,
+      includeQin: true, pushPages: false, going: "", error: "", lastAlert: "",
+    },
   };
   const esc = (x) => String(x ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const scoreText = (x) => Number.isFinite(x) ? x.toFixed(1) : "—";
@@ -262,6 +266,7 @@
       ...options,
       headers: { Accept: "application/json", ...(options.headers || {}) },
     });
+    if (response.status === 204) return null;
     let body = null;
     try { body = await response.json(); } catch { /* Error body may be unavailable. */ }
     if (!response.ok) throw new Error(body?.message || `本機服務回覆 HTTP ${response.status}`);
@@ -350,22 +355,222 @@
       }
     }, 900);
   }
+  function contextDigest() {
+    const mSnaps = Array.isArray(window.MARKET_CONTEXT?.snapshots) ? window.MARKET_CONTEXT.snapshots : [];
+    const wSnaps = Array.isArray(window.WEATHER_CONTEXT?.snapshots) ? window.WEATHER_CONTEXT.snapshots : [];
+    const mLast = mSnaps.length ? (mSnaps[mSnaps.length - 1]?.asOf || "") : "";
+    const wLast = wSnaps.length ? (wSnaps[wSnaps.length - 1]?.asOf || "") : "";
+    return `${mSnaps.length}:${mLast}|${wSnaps.length}:${wLast}`;
+  }
+  function autoWatchPillText(status = state.autoWatch.status) {
+    if (!importEligible) return "";
+    if (!localImportMode()) return "📡 僅限本機追盤";
+    if (state.autoWatch.busy) return "⏳ 切換追盤中…";
+    if (status?.running) {
+      const next = Number.isFinite(status.nextIntervalSec) ? ` · ${status.nextIntervalSec}s` : "";
+      return `🟢 追盤中${next}`;
+    }
+    if (status?.state === "finished") return "✅ 今日賽程完結";
+    return "🔄 開啟自動追盤";
+  }
+  function renderAutoWatchPill() {
+    if (!importEligible || !localImportMode()) return "";
+    const status = state.autoWatch.status;
+    const running = Boolean(status?.running);
+    const title = running
+      ? `正在以動態頻率追蹤 WIN + PLA${status?.includeQin === false ? "" : " + QIN"} 與天氣；點擊停止`
+      : "啟動本機動態頻率自動追盤（WIN + PLA + QIN 賠率＋HKO 天氣零重整熱更新）";
+    return `<button type="button" class="auto-watch-pill ${running ? "running" : ""}" data-action="toggle-auto-watch" data-auto-watch-pill title="${esc(title)}" aria-pressed="${running}">${esc(autoWatchPillText(status))}</button>`;
+  }
+  function syncAutoWatchDomInPlace() {
+    if (typeof document.querySelectorAll === "function") {
+      for (const pill of document.querySelectorAll("[data-auto-watch-pill]")) {
+        const running = Boolean(state.autoWatch.status?.running);
+        pill.classList.toggle("running", running);
+        pill.setAttribute("aria-pressed", String(running));
+        pill.textContent = autoWatchPillText(state.autoWatch.status);
+      }
+    }
+  }
+  function renderWithFocusPreserved() {
+    const activeId = document.activeElement?.id || "";
+    const activeEl = activeId ? document.getElementById(activeId) : null;
+    const start = activeEl && typeof activeEl.selectionStart === "number" ? activeEl.selectionStart : null;
+    const end = activeEl && typeof activeEl.selectionEnd === "number" ? activeEl.selectionEnd : null;
+    const scrollPos = typeof window.scrollY === "number" ? window.scrollY : null;
+    render();
+    const restored = activeId ? document.getElementById(activeId) : null;
+    if (restored) {
+      restored.focus?.();
+      if (Number.isInteger(start) && Number.isInteger(end) && typeof restored.setSelectionRange === "function") {
+        restored.setSelectionRange(start, end);
+      }
+    }
+    if (Number.isFinite(scrollPos) && typeof window.scrollTo === "function") {
+      window.scrollTo(0, scrollPos);
+    }
+  }
+  function applyLiveContextPayload(payload) {
+    if (!payload) return false;
+    if (payload.meetingId && payload.meetingId !== meetingId) return false;
+    const before = contextDigest();
+    if (payload.versionHash) state.autoWatch.versionHash = payload.versionHash;
+    if (payload.watchStatus) {
+      state.autoWatch.status = payload.watchStatus;
+      state.autoWatch.error = payload.watchStatus.lastError || "";
+      if (payload.watchStatus.weatherEscalated && payload.watchStatus.weatherAlertMessage && payload.watchStatus.weatherAlertMessage !== state.autoWatch.lastAlert) {
+        state.autoWatch.lastAlert = payload.watchStatus.weatherAlertMessage;
+        notify(payload.watchStatus.weatherAlertMessage);
+      }
+    }
+    if (importEligible && payload.marketContext && (!payload.marketContext.meetingId || payload.marketContext.meetingId === meetingId)) {
+      window.MARKET_CONTEXT = payload.marketContext;
+    }
+    if (importEligible && payload.weatherContext && (!payload.weatherContext.meetingId || payload.weatherContext.meetingId === meetingId)) {
+      window.WEATHER_CONTEXT = payload.weatherContext;
+    }
+    const after = contextDigest();
+    const dataChanged = after !== before;
+    if (dataChanged) {
+      const path = route().path;
+      if (path.includes("/races/") || path === "/markets" || path === home || path === "/") {
+        renderWithFocusPreserved();
+      } else {
+        syncAutoWatchDomInPlace();
+      }
+      if (!payload.watchStatus?.weatherEscalated) {
+        notify("即時賠率與天氣已自動熱更新（無需重整頁面）。");
+      }
+    } else {
+      syncAutoWatchDomInPlace();
+    }
+    return dataChanged;
+  }
+  async function fetchAutoWatchStatus() {
+    if (!localImportMode()) return null;
+    const status = await localJson("/api/auto-watch/status", {
+      headers: { "X-Meeting-Id": meetingId },
+    });
+    if (status && typeof status === "object") {
+      state.autoWatch.status = status;
+      state.autoWatch.error = status.lastError || "";
+      syncAutoWatchDomInPlace();
+      if (status.running) scheduleAutoWatchPoll();
+    }
+    return status;
+  }
+  async function pollLiveContextOnce() {
+    if (!localImportMode()) return null;
+    const headers = { "X-Meeting-Id": meetingId };
+    if (state.autoWatch.versionHash) headers["If-None-Match"] = state.autoWatch.versionHash;
+    const payload = await localJson("/api/live-context", { headers });
+    if (payload) applyLiveContextPayload(payload);
+    return payload;
+  }
+  function scheduleAutoWatchPoll() {
+    if (!localImportMode() || state.autoWatch.polling || state.autoWatch.timerId || !state.autoWatch.status?.running) return;
+    const nextSec = Number(state.autoWatch.status?.nextIntervalSec);
+    const delayMs = Number.isFinite(nextSec) && nextSec > 0
+      ? Math.min(15000, Math.max(4000, Math.round((nextSec * 1000) / 3)))
+      : 8000;
+    state.autoWatch.timerId = window.setTimeout(async () => {
+      state.autoWatch.timerId = null;
+      if (!localImportMode() || !state.autoWatch.status?.running) return;
+      state.autoWatch.polling = true;
+      try {
+        await pollLiveContextOnce();
+      } catch (error) {
+        state.autoWatch.error = error.message;
+      } finally {
+        state.autoWatch.polling = false;
+        if (state.autoWatch.status?.running) scheduleAutoWatchPoll();
+        else syncAutoWatchDomInPlace();
+      }
+    }, delayMs);
+  }
+  async function toggleAutoWatch() {
+    if (!importEligible) { notify(pdfOnlyMessage); return; }
+    if (!localImportMode()) {
+      notify("請用「啟動賽馬研究.command」開啟本機服務後，再一鍵啟用自動追盤。");
+      return;
+    }
+    if (state.autoWatch.busy) return;
+    const currentlyRunning = Boolean(state.autoWatch.status?.running);
+    state.autoWatch.busy = true;
+    state.autoWatch.error = "";
+    syncAutoWatchDomInPlace();
+    try {
+      const token = await ensureImportToken();
+      if (currentlyRunning) {
+        const res = await localJson("/api/auto-watch/stop", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Local-Token": token, "X-Meeting-Id": meetingId },
+          body: JSON.stringify({ meetingId }),
+        });
+        state.autoWatch.status = res?.status || (res && typeof res.running === "boolean" ? res : { ...(state.autoWatch.status || {}), running: false, state: "stopped" });
+        if (state.autoWatch.timerId && typeof window.clearTimeout === "function") {
+          window.clearTimeout(state.autoWatch.timerId);
+          state.autoWatch.timerId = null;
+        }
+        notify("已停止自動追盤。");
+      } else {
+        const goingEl = document.getElementById("auto-watch-going");
+        const going = (goingEl ? goingEl.value : state.autoWatch.going || "").trim();
+        state.autoWatch.going = going;
+        const res = await localJson("/api/auto-watch/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Local-Token": token, "X-Meeting-Id": meetingId },
+          body: JSON.stringify({
+            meetingId,
+            date: meetingDate,
+            venue: data.source.venueCode || (venue === "沙田" ? "ST" : "HV"),
+            includeQin: state.autoWatch.includeQin,
+            pushPages: state.autoWatch.pushPages,
+            going,
+          }),
+        });
+        state.autoWatch.status = res?.status || (res && typeof res.running === "boolean" ? res : { running: true, state: "running", includeQin: state.autoWatch.includeQin });
+        const prevAlert = state.autoWatch.lastAlert;
+        await pollLiveContextOnce();
+        scheduleAutoWatchPoll();
+        if (!state.autoWatch.lastAlert || state.autoWatch.lastAlert === prevAlert) {
+          notify(`已啟動自動追盤（動態頻率 · WIN + PLA${state.autoWatch.includeQin ? " + QIN" : ""}${state.autoWatch.pushPages ? " · 含 GitHub Pages 節流推盤" : ""}）。`);
+        }
+      }
+      state.autoWatch.busy = false;
+      if (route().path === "/markets" || route().path.includes("/races/")) renderWithFocusPreserved();
+    } catch (error) {
+      state.autoWatch.error = error.message;
+      notify(`自動追盤操作失敗：${error.message}`);
+    } finally {
+      state.autoWatch.busy = false;
+      syncAutoWatchDomInPlace();
+    }
+  }
   async function initPostrace() {
     if (state.postrace.initialized) return;
     state.postrace.initialized = true;
-    if (!localServiceMode()) return;
+    if (!localServiceMode() && !localImportMode()) return;
     try {
-      const session = await localJson("/api/session");
-      state.postrace.api = true;
-      state.postrace.token = session.token || "";
-      updatePostraceState(await localJson("/api/postrace"));
-      if (state.postrace.job?.status === "running") schedulePostracePoll();
-      if (route().path === "/research/review") render();
-      updateContextState(await localJson("/api/context"));
-      if (state.contextSync.job?.status === "running") scheduleContextPoll();
-      if (route().path === "/markets") render();
-      updateHistoricalWeatherState(await localJson("/api/historical-weather"));
-      if (state.historicalWeather.job?.status === "running") scheduleHistoricalWeatherPoll();
+      if (localServiceMode()) {
+        const session = await localJson("/api/session");
+        state.postrace.api = true;
+        state.postrace.token = session.token || "";
+        updatePostraceState(await localJson("/api/postrace"));
+        if (state.postrace.job?.status === "running") schedulePostracePoll();
+        if (route().path === "/research/review") render();
+        updateContextState(await localJson("/api/context"));
+        if (state.contextSync.job?.status === "running") scheduleContextPoll();
+        if (route().path === "/markets") render();
+        updateHistoricalWeatherState(await localJson("/api/historical-weather"));
+        if (state.historicalWeather.job?.status === "running") scheduleHistoricalWeatherPoll();
+      } else if (localImportMode()) {
+        const status = await fetchAutoWatchStatus();
+        if (status?.running) {
+          await pollLiveContextOnce();
+          scheduleAutoWatchPoll();
+        }
+      }
     } catch (error) {
       state.postrace.error = error.message;
       if (route().path === "/research/review") render();
@@ -1042,7 +1247,7 @@
       : "尚無即時賠率";
     const modelHeader = `<div class="advice-head-row">
         <div><h3>投注決策指揮台 · ${esc(modelShort)}</h3><div class="advice-model-meta"><span class="tag">${esc(model.modelVersion)}</span>${model.oosWinLogLoss ? `<span class="tag muted">OOS LL ${model.oosWinLogLoss.toFixed(4)}</span>` : ""}<span class="tag muted">cutoff ${esc(model.trainingCutoff)}</span><span class="tag muted">${esc(modelShort)} research overlay</span><span class="tag muted">${esc(freshText)}</span></div></div>
-        <div class="advice-head-actions">${switcher}<button type="button" class="ghost-btn advice-copy-btn" data-action="copy-advice-summary">📋 複製本場策略摘要</button></div>
+        <div class="advice-head-actions">${renderAutoWatchPill()}${switcher}<button type="button" class="ghost-btn advice-copy-btn" data-action="copy-advice-summary">📋 複製本場策略摘要</button></div>
       </div>`;
 
     const { alloc, positiveRows, quotedRows, guardedRows, longshotRows, activeRows, maxEdge, crossPoolHorses, topWinEntries } = summary;
@@ -2076,7 +2281,36 @@
     const contextProgress = contextJob?.status === "running"
       ? `<div class="sync-progress" role="status">已處理 ${contextJob.completed || 0}／${contextJob.total || 10} 個來源項目${contextJob.currentRace ? ` · 市場第 ${contextJob.currentRace} 場` : ""}</div>`
       : "";
-    const importPanel = !importEligible ? `<div class="blocked">${pdfOnlyMessage}</div>` : `<section class="panel"><div class="panel-head"><div><h3>快速貼上／批次錄入賠率</h3><p class="panel-note">從公開網頁複製賠率後貼上（每行「馬號 賠率」，例如 <code>1 4.5</code>）。本機服務模式會自動累積時間線；離線模式可匯出標準 CSV。</p></div><div><button class="primary-btn" data-action="quick-import-odds" ${state.contextSync.importing ? "disabled" : ""}>${localImportMode() ? "寫入並累積快照" : "轉成標準 CSV 下載"}</button></div></div>
+    const watchStatus = state.autoWatch.status;
+    const watchRunning = Boolean(watchStatus?.running);
+    const watchCadenceText = watchStatus?.nextIntervalSec
+      ? (watchStatus.nextIntervalSec <= 60 ? `臨場 ${watchStatus.nextIntervalSec} 秒/輪` : watchStatus.nextIntervalSec <= 240 ? `賽前 ${Math.round(watchStatus.nextIntervalSec / 60)} 分鐘/輪` : `早盤 ${Math.round(watchStatus.nextIntervalSec / 60)} 分鐘/輪`)
+      : "動態頻率（臨場 45 秒 · 賽前 3 分鐘 · 早盤 10 分鐘）";
+    const autoWatchPanel = !importEligible ? "" : `<section class="panel auto-watch-panel" aria-label="自動追盤與天氣實時監測">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">AUTO LIVE WATCH</div>
+          <h3>自動追盤與天氣實時監測（WIN + PLA${state.autoWatch.includeQin ? " + QIN" : ""}）</h3>
+          <p class="panel-note">賽前動態調整抓取頻率並於畫面零重整熱更新；無變動輪次自動節流寫入，降雨升級或暴雨警報時主動提示。</p>
+        </div>
+        <button class="${watchRunning ? "ghost-btn" : "primary-btn"}" data-action="toggle-auto-watch" data-auto-watch-pill ${state.autoWatch.busy ? "disabled" : ""}>${localImportMode() ? (watchRunning ? "⏹ 停止自動追盤" : "🔄 啟動自動追盤") : "啟動本機服務後啟用"}</button>
+      </div>
+      <div class="auto-watch-grid">
+        <div><span>狀態</span><strong>${watchRunning ? `🟢 執行中（第 ${watchStatus?.cycle ?? 0} 輪）` : watchStatus?.state === "finished" ? "✅ 今日賽事已完結" : "⏸ 待機中"}</strong></div>
+        <div><span>抓取頻率</span><strong>${esc(watchCadenceText)}</strong></div>
+        <div><span>累計新增報價</span><strong>${watchStatus?.newQuotesImported ?? 0} 筆（總快照 ${watchStatus?.totalMarketSnapshots ?? (context.snapshots?.length || 0)}）</strong></div>
+        <div><span>上次檢查</span><strong>${esc(watchStatus?.lastRunAt ? new Date(watchStatus.lastRunAt).toLocaleTimeString("zh-HK", { hour12: false }) : "尚未啟動")}</strong></div>
+      </div>
+      ${watchStatus?.weatherAlertMessage ? `<div class="notice" role="status">${esc(watchStatus.weatherAlertMessage)}</div>` : ""}
+      ${state.autoWatch.error ? `<div class="form-error" role="alert">${esc(state.autoWatch.error)}</div>` : ""}
+      <div class="auto-watch-options">
+        <label class="toggle-chip"><input id="auto-watch-qin" type="checkbox" ${state.autoWatch.includeQin ? "checked" : ""}> 同時追蹤連贏 QIN（78 組合）</label>
+        <label class="toggle-chip"><input id="auto-watch-pages" type="checkbox" ${state.autoWatch.pushPages ? "checked" : ""}> 變動後節流同步 GitHub Pages（至少間隔 3 分鐘）</label>
+        <label class="advice-ctrl">場地 Going（可選）<input id="auto-watch-going" class="select" type="text" placeholder="好地／好至黏地" value="${esc(state.autoWatch.going)}" style="width:130px"></label>
+      </div>
+      <p class="footnote">背景無人值守排程（macOS launchd）：<code>node scripts/race-watch-launchd.cjs --install${state.autoWatch.pushPages ? " --push-pages" : ""}</code></p>
+    </section>`;
+    const importPanel = !importEligible ? `<div class="blocked">${pdfOnlyMessage}</div>` : `${autoWatchPanel}<section class="panel"><div class="panel-head"><div><h3>快速貼上／批次錄入賠率</h3><p class="panel-note">從公開網頁複製賠率後貼上（每行「馬號 賠率」，例如 <code>1 4.5</code>）。本機服務模式會自動累積時間線；離線模式可匯出標準 CSV。</p></div><div><button class="primary-btn" data-action="quick-import-odds" ${state.contextSync.importing ? "disabled" : ""}>${localImportMode() ? "寫入並累積快照" : "轉成標準 CSV 下載"}</button></div></div>
       <div class="form-columns"><label class="form-field">場次<select id="quick-odds-race" class="select">${data.races.map((r) => `<option value="${r.no}">第 ${r.no} 場 · ${esc(r.time)} · ${r.distance}m</option>`).join("")}</select></label><label class="form-field">彩池<select id="quick-odds-pool" class="select"><option value="WIN">獨贏 WIN</option><option value="PLA">位置 PLA</option></select></label></div>
       <label class="form-field">賠率內容（每行一匹：馬號 賠率）<textarea id="quick-odds-text" class="select" rows="5" placeholder="1 4.5&#10;2 12&#10;3 3.2"></textarea></label></section>
       <section class="panel"><div class="panel-head"><div><h3>匯入本地研究快照（CSV／JSON）</h3><p class="panel-note">支援 CSV／JSON；不會上傳。匯入資料會保留 SHA-256、來源列及時間狀態。</p></div><button class="primary-btn" data-action="import-context" ${state.contextSync.importing ? "disabled" : ""}>${state.contextSync.importing ? "正在匯入…" : "匯入至本機 context"}</button></div>
@@ -2296,6 +2530,18 @@
       state.ticketValues[target.name] = target.value;
       state.plan = null;
       document.querySelector(".ticket-preview")?.remove();
+    }
+    if (target.id === "auto-watch-qin") {
+      state.autoWatch.includeQin = Boolean(target.checked);
+      return;
+    }
+    if (target.id === "auto-watch-pages") {
+      state.autoWatch.pushPages = Boolean(target.checked);
+      return;
+    }
+    if (target.id === "auto-watch-going") {
+      state.autoWatch.going = target.value || "";
+      return;
     }
     if (target.id === "advice-split") {
       state.adviceSplit = target.value;
@@ -2799,6 +3045,7 @@
       try { localStorage.removeItem(weightsKey); } catch { /* Optional local persistence. */ }
       render(); notify("已恢復 ranking-v1 預設權重。");
     }
+    if (action === "toggle-auto-watch") { void toggleAutoWatch(); return; }
     if (action === "sync-postrace") void syncPostrace();
     if (action === "sync-context") void syncContext();
     if (action === "import-context") void importContextFiles();

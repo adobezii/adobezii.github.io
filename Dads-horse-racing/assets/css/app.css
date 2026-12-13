@@ -742,6 +742,16 @@ dialog[open] {
 .advice-model-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .advice-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .advice-copy-btn { padding: 6px 12px; font-size: 13px; font-weight: 700; }
+.auto-watch-pill { border: 1px solid var(--line); background: var(--card-tinted); color: var(--ink); border-radius: 999px; padding: 5px 12px; font-size: 12.5px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.auto-watch-pill:hover { border-color: var(--blue); }
+.auto-watch-pill.running { background: var(--status-green-bg); border-color: light-dark(#7dc89d, #2d704d); color: var(--status-green-fg); }
+.auto-watch-panel .panel-head { margin-bottom: 12px; }
+.auto-watch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; padding: 10px 12px; border-radius: 8px; background: var(--card-tinted); border: 1px solid var(--line); margin-bottom: 10px; }
+.auto-watch-grid > div { display: grid; gap: 2px; }
+.auto-watch-grid span { font-size: 12px; color: var(--ink-soft); }
+.auto-watch-grid strong { font-size: 13.5px; color: var(--ink); }
+.auto-watch-options { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 8px; }
+.toggle-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--ink); cursor: pointer; }
 .model-switch { display: inline-flex; gap: 4px; background: var(--card-tinted); padding: 3px; border-radius: 999px; border: 1px solid var(--line); }
 .model-switch-btn { border: 0; background: transparent; color: var(--ink-soft); border-radius: 999px; padding: 5px 12px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
 .model-switch-btn.active { background: var(--accent-fill); color: var(--accent-on-fill); }
