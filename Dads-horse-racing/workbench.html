@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-HK" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* https://*.run.app; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="light dark">
+  <title>谷研 · 賽馬工作台</title>
+  <meta name="description" content="以綵衣、馬名及模型三駒快速閱讀香港賽馬排位馬簿">
+  <link rel="stylesheet" href="assets/css/workbench.css">
+</head>
+<body>
+  <script src="assets/js/login-gate.js"></script>
+  <a class="skip-link" href="#workbench-main">跳到主要內容</a>
+  <div class="wb-app" id="workbench-app">
+    <header class="wb-topbar">
+      <button class="wb-brand" type="button" data-wb-action="home" aria-label="回到全日賽事">
+        <span class="wb-brand-mark" aria-hidden="true">谷</span>
+        <span class="wb-brand-copy">
+          <strong>谷研</strong>
+          <small>賽馬工作台</small>
+        </span>
+      </button>
+
+      <div class="wb-topbar-tools">
+        <label class="wb-date-picker" for="wb-meeting-select">
+          <span>賽日</span>
+          <select id="wb-meeting-select" aria-label="選擇賽日"></select>
+        </label>
+        <button class="wb-button wb-button-primary wb-import-button" type="button" data-wb-action="open-import">
+          <span aria-hidden="true">＋</span><span>取得馬簿</span>
+        </button>
+        <button class="wb-icon-button" type="button" data-wb-action="toggle-theme" aria-label="切換淺色或深色外觀" title="切換外觀">◐</button>
+        <button class="wb-icon-button wb-text-button" type="button" data-wb-action="toggle-text" aria-label="切換大字模式" aria-pressed="false">大字</button>
+      </div>
+    </header>
+
+    <main class="wb-main" id="workbench-main" tabindex="-1">
+      <div class="wb-loading" role="status">
+        <span class="wb-spinner" aria-hidden="true"></span>
+        <p>正在整理馬簿資料…</p>
+      </div>
+    </main>
+  </div>
+
+  <dialog class="wb-dialog wb-runner-dialog" id="wb-runner-dialog" aria-labelledby="wb-runner-title"></dialog>
+  <dialog class="wb-dialog wb-import-dialog" id="wb-import-dialog" aria-labelledby="wb-import-title"></dialog>
+  <div class="wb-toast" id="wb-toast" role="status" aria-live="polite"></div>
+  <noscript>
+    <p class="wb-noscript">此工作台需要 JavaScript 才能顯示賽事資料，請開啟瀏覽器的 JavaScript。</p>
+  </noscript>
+
+  <script src="assets/js/workbench-config.js"></script>
+  <script src="assets/data/meetings-manifest.js"></script>
+  <script src="assets/js/ranking.js"></script>
+  <script src="assets/js/workbench.js"></script>
+</body>
+</html>

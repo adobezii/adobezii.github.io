@@ -61,6 +61,40 @@ window.MEETINGS_MANIFEST = {
       "hasSheet": false,
       "hasV7Prospective": true,
       "hasV8Prospective": true
+    },
+    {
+      "date": "2026-12-16",
+      "meetingId": "2026-12-16-HV",
+      "venue": "HV",
+      "venueName": "跑馬地",
+      "raceCount": 9,
+      "firstRaceEventAt": "2026-12-16T18:40:00+08:00",
+      "serviceEnabled": false,
+      "importEnabled": false,
+      "hasPostrace": true,
+      "hasContext": false,
+      "hasSheet": false,
+      "hasV7Prospective": false,
+      "hasV8Prospective": false,
+      "hasV991Prospective": true,
+      "hasOfficialGear": true
+    },
+    {
+      "date": "2026-12-20",
+      "meetingId": "2026-12-20-ST",
+      "venue": "ST",
+      "venueName": "沙田",
+      "raceCount": 11,
+      "firstRaceEventAt": "2026-12-20T12:30:00+08:00",
+      "serviceEnabled": false,
+      "importEnabled": true,
+      "hasPostrace": false,
+      "hasContext": false,
+      "hasSheet": false,
+      "hasV7Prospective": false,
+      "hasV8Prospective": true,
+      "hasV991Prospective": true,
+      "hasOfficialGear": true
     }
   ]
 };

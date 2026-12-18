@@ -117,5 +117,62 @@
       .map((id) => metric(id, input.races || []));
     return { version: "review-v1", meetingId: input.meetingId, rows, metricDefinitions: METRIC_DEFINITIONS_V1, metrics };
   }
-  return Object.freeze({ METRIC_DEFINITIONS_V1, metric, review, validFinalResult, ndcg3 });
+  function evaluateTopPickSettlement({ pool = "WIN", horseNo, stakeCents = 10000, dividendRows = [], result }) {
+    if (!result || result.status !== "final") {
+      return { status: "unavailable", reason: result?.status === "dead_heat" ? "dead_heat_unsplit" : "missing_or_non_final_result" };
+    }
+    const poolRows = (dividendRows || []).filter((r) => r && r.pool === pool && r.settlementReady === true
+      && Number.isSafeInteger(r.baseStakeCents) && r.baseStakeCents > 0
+      && Number.isSafeInteger(r.dividendCents) && r.dividendCents >= 0);
+    if (!poolRows.length) {
+      return { status: "unavailable", reason: "unverified_dividend_unit" };
+    }
+    const hit = poolRows.find((r) => {
+      const slotHorse = r.selection?.legs?.[0]?.slots?.[0]?.horseNo;
+      if (Number.isInteger(slotHorse)) return slotHorse === Number(horseNo);
+      return String(r.combination || "").trim() === String(horseNo);
+    });
+    const grossReturnCents = hit ? Math.floor((hit.dividendCents * stakeCents) / hit.baseStakeCents) : 0;
+    return {
+      status: hit ? "won" : "lost",
+      pool,
+      horseNo: Number(horseNo),
+      stakeCents,
+      grossReturnCents,
+      netProfitCents: grossReturnCents - stakeCents,
+      unitVerification: hit?.unitVerification || poolRows[0]?.unitVerification || "verified",
+    };
+  }
+
+  function evaluateTopPickEv({ horseNo, prob, quoteSnapshot, stakeCents = 10000 }) {
+    if (!Number.isFinite(prob) || prob < 0 || prob > 1) {
+      return { status: "unavailable", reason: "missing_validated_probability" };
+    }
+    const qField = quoteSnapshot?.quote?.value;
+    if (!qField || !["official", "manual_verified"].includes(qField.status) || !Number.isFinite(qField.value) || qField.value < 1) {
+      return { status: "unavailable", reason: "missing_verified_market_quote" };
+    }
+    const expectedGrossCents = Math.round(prob * qField.value * stakeCents);
+    return {
+      status: "available",
+      horseNo: Number(horseNo),
+      prob,
+      quote: qField.value,
+      quoteStatus: qField.status,
+      stakeCents,
+      expectedGrossCents,
+      expectedEvCents: expectedGrossCents - stakeCents,
+      expectedEvPct: (prob * qField.value) - 1,
+    };
+  }
+
+  return Object.freeze({
+    METRIC_DEFINITIONS_V1,
+    metric,
+    review,
+    validFinalResult,
+    ndcg3,
+    evaluateTopPickSettlement,
+    evaluateTopPickEv,
+  });
 });

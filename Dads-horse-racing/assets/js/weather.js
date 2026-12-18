@@ -15,26 +15,45 @@
     && ["official", "manual_verified"].includes(field.status) ? field.value : null;
   const refs = (...fields) => fields.flatMap((field) => field?.sourceRefs || []);
   const clamp = (number) => Math.max(0, Math.min(100, number));
-  const VENUES = new Set(["HAPPY_VALLEY", "SHA_TIN"]);
+  const VENUES = new Set(["HAPPY_VALLEY", "SHA_TIN", "CONGHUA"]);
+  const VENUE_DISPLAY_MAP = Object.freeze({
+    ST: { code: "ST", key: "SHA_TIN", zh: "沙田", shortZh: "田", en: "Sha Tin" },
+    HV: { code: "HV", key: "HAPPY_VALLEY", zh: "跑馬地", shortZh: "谷", en: "Happy Valley" },
+    CH: { code: "CH", key: "CONGHUA", zh: "從化", shortZh: "從", en: "Conghua" },
+  });
   const GOING_GROUPS = Object.freeze({
-    G: "dry", GF: "dry", GD: "dry",
-    Y: "yielding_or_slow", GY: "yielding_or_slow", SY: "yielding_or_slow",
-    S: "wet", H: "wet", WS: "wet", WF: "wet",
+    G: "dry", GF: "dry", GD: "dry", F: "dry", FT: "dry", ST: "dry", NW: "dry",
+    Y: "yielding_or_slow", GY: "yielding_or_slow", YG: "yielding_or_slow",
+    SY: "yielding_or_slow", YS: "yielding_or_slow", GS: "yielding_or_slow",
+    SL: "yielding_or_slow", SS: "yielding_or_slow",
+    S: "wet", H: "wet", SH: "wet", VS: "wet", WS: "wet", WF: "wet", MY: "wet", RA: "wet",
     SE: "heavy_or_unknown",
   });
-  const TURF_WET_CODES = new Set(["GY", "Y", "SY", "S", "H"]);
-  const ALL_WEATHER_WET_CODES = new Set(["WS", "WF", "SE"]);
+  const TURF_WET_CODES = new Set(["GY", "Y", "SY", "S", "H", "GS", "YS", "SH", "VS", "RA"]);
+  const ALL_WEATHER_WET_CODES = new Set(["WS", "WF", "SE", "SS", "MY"]);
   const WET_GOING_CODES = new Set([...TURF_WET_CODES, ...ALL_WEATHER_WET_CODES]);
   const CHINESE_GOING_TO_CODE = Object.freeze({
+    "快地": "F",
+    "好地至快地": "GF",
+    "好地": "G",
     "好地至黏地": "GY",
+    "黏地至好地": "YG",
     "黏地": "Y",
-    "黏地至軟地": "SY",
+    "黏地至軟地": "YS",
     "軟地至黏地": "SY",
+    "好地至軟地": "GS",
     "軟地": "S",
+    "爛地": "SH",
     "重地": "H",
     "大爛地": "H",
+    "慢地": "SL",
+    "標準": "ST",
+    "標準至慢地": "SS",
     "濕慢地": "WS",
     "濕快地": "WF",
+    "例常灑水": "NW",
+    "泥濘": "MY",
+    "受天雨影響": "RA",
     "封地": "SE",
   });
 
@@ -66,8 +85,11 @@
 
   function surfaceCategory(surface, goingCode) {
     const s = String(surface || "").trim().toUpperCase();
-    if (s === "TURF" || s === "草地") return "TURF";
-    if (s === "ALL_WEATHER" || s === "AWT" || s === "全天候" || s === "全天候跑道") return "ALL_WEATHER";
+    if (s === "TURF" || s === "GRASS" || s === "草地") return "TURF";
+    if (s === "ALL_WEATHER" || s === "AWT" || s === "ALL" || s === "SAND" || s === "EQUI" || s === "EQUITRACK"
+      || s === "全天候" || s === "全天候跑道" || s === "全天候賽道" || s === "沙地跑道" || s === "安妥膠跑道") {
+      return "ALL_WEATHER";
+    }
     if (TURF_WET_CODES.has(goingCode)) return "TURF";
     if (ALL_WEATHER_WET_CODES.has(goingCode)) return "ALL_WEATHER";
     return "UNKNOWN";
@@ -413,9 +435,13 @@
     VERSION,
     RANKING_VERSION,
     GOING_MAPPING_VERSION,
+    GOING_GROUPS,
+    CHINESE_GOING_TO_CODE,
+    VENUE_DISPLAY_MAP,
     TURF_WET_CODES,
     ALL_WEATHER_WET_CODES,
     WET_GOING_CODES,
+    surfaceCategory,
     mapGoing,
     validateSnapshot,
     wetGoingFit,

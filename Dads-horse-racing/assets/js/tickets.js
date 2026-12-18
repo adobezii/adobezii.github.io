@@ -97,8 +97,45 @@
     allowedExpansionRules: [slots.every(k => k === 1) ? "single" : ordered ? "permutation" : "combination", "full_cover"],
     dividendRuleVersion: `hkjc-${rule}-v1`, supportStatus: manual ? "manual_only" : "supported"
   })));
+  const POOL_ALIASES = freeze({ SIXUP: "SixUP", "6UP": "SixUP" });
+  const HKJC_EXTENDED_RULES = freeze({
+    unitBetPresetsHkd: [10, 20, 50, 100],
+    maxAllUpLegs: 8,
+    maxFctTriAllUpLegs: 3,
+    fctTriPoolCodes: ["FCT", "TRI"],
+    singleRaceTenDollarPools: ["WIN", "PLA", "QIN", "QPL", "FCT", "TCE", "TRI", "FF", "QTT"],
+    supplementaryPoolLabels: {
+      WP: "獨贏及位置",
+      QQP: "連贏及位置Q",
+      IWN: "保險獨贏",
+      CW: "組合獨贏",
+      AUP: "過關",
+      XAUP: "混合過關",
+    },
+  });
+
+  function roundTo50CentsCents(tenThousandthsInput) {
+    // Mirrors HKJC APK FN 51473: truncate to 4 decimal places, then <0.2500 -> +0, <0.7500 -> +0.50, >=0.7500 -> +1.00
+    const scaled = BigInt(integer(tenThousandthsInput, "tenThousandthsInput", 0));
+    const intHkd = scaled / 10000n;
+    const frac = Number(scaled % 10000n);
+    const halfSteps = frac < 2500 ? 0n : (frac < 7500 ? 50n : 100n);
+    return safeBig(intHkd * 100n + halfSteps, "roundTo50CentsCents");
+  }
+
+  function roundTo50Cents(amount) {
+    check(typeof amount === "number" && Number.isFinite(amount) && amount >= 0, "INVALID_AMOUNT", "Amount must be finite >= 0");
+    // Convert string decimal safely up to 4 decimals by truncation (no binary rounding upward across .25/.75)
+    const str = amount.toFixed(8);
+    const [intPart, decPart = ""] = str.split(".");
+    const frac4 = decPart.slice(0, 4).padEnd(4, "0");
+    const tenThousandths = BigInt(intPart) * 10000n + BigInt(frac4);
+    return roundTo50CentsCents(safeBig(tenThousandths, "roundTo50Cents")) / 100;
+  }
+
   function getPoolDefinition(code) {
-    const definition = POOL_DEFINITION_REGISTRY_V1.find(p => p.canonicalCode === code || p.sourceCode === code);
+    const resolved = POOL_ALIASES[code] || code;
+    const definition = POOL_DEFINITION_REGISTRY_V1.find(p => p.canonicalCode === resolved || p.sourceCode === resolved);
     check(definition && definition.supportStatus !== "unavailable", "UNSUPPORTED_POOL", `Unknown or unavailable pool: ${code}`);
     return definition;
   }
@@ -636,7 +673,8 @@
   }
 
   return freeze({ version: "ticket-engine-v1", registry: POOL_DEFINITION_REGISTRY_V1,
-    POOL_DEFINITION_REGISTRY_V1, LIMITS, getPoolDefinition, raceNoFromId,
+    POOL_DEFINITION_REGISTRY_V1, POOL_ALIASES, HKJC_EXTENDED_RULES, LIMITS, getPoolDefinition, raceNoFromId,
+    roundTo50Cents, roundTo50CentsCents,
     sha256Base64url, canonicalizeSelection, canonicalJson: input => canonicalParts(input).canonicalJson,
     chooseCount, permutationCount, preflight, expandSelections, createPlan, importPlan,
     validatePlan, validateSelectionReference, grossReturn, settle, simulate, sumCents, scopeEqual });

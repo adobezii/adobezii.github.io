@@ -10,7 +10,7 @@
   const byDate = new Map(manifestMeetings.map((m) => [m.date, m]));
   const dates = manifestMeetings.map((m) => m.date);
   const latest = dates[dates.length - 1];
-  const contextKeys = ["POSTRACE_DATA", "MARKET_CONTEXT", "WEATHER_CONTEXT", "HISTORICAL_WEATHER", "MEETING_CONTEXT"];
+  const contextKeys = ["POSTRACE_DATA", "MARKET_CONTEXT", "WEATHER_CONTEXT", "HISTORICAL_WEATHER", "MEETING_CONTEXT", "V991_PROSPECTIVE_REGISTRY"];
   let activeDate = null, navigating = false;
 
   function requestedDate() {
@@ -104,6 +104,13 @@
           await loadScript(`assets/data/v8-prospective-${date}.js`);
         } catch {
           /* Optional V8 causal research overlay; UI falls back to V7 or fails closed. */
+        }
+      }
+      if (meta.hasV991Prospective) {
+        try {
+          await loadScript(`assets/data/v991-prospective-${date}.js`);
+        } catch {
+          /* Optional V9.9.1 pre-odds top-three research overlay; UI falls back or fails closed. */
         }
       }
       if (meta.hasV7Prospective) {
