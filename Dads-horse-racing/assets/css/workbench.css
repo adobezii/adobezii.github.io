@@ -2333,3 +2333,68 @@ html {
   cursor: pointer;
   color: inherit;
 }
+
+/* Today Focus Strip (compact, max 5 runners) */
+.wb-focus-strip {
+  margin: 0 0 18px;
+  padding: 13px 16px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--wb-gold-deep) 24%, var(--wb-line));
+  background: color-mix(in srgb, var(--wb-gold-soft) 28%, var(--wb-surface));
+}
+
+.wb-focus-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-bottom: 10px;
+}
+
+.wb-focus-head strong {
+  font-size: 14px;
+  color: var(--wb-ink);
+}
+
+.wb-focus-head span {
+  font-size: 12px;
+  color: var(--wb-muted);
+}
+
+.wb-focus-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+  gap: 8px;
+}
+
+.wb-focus-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--wb-line);
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  text-align: start;
+  cursor: pointer;
+  transition: border-color .15s ease, transform .15s ease;
+}
+
+.wb-focus-chip:hover {
+  border-color: var(--wb-gold-deep);
+  transform: translateY(-1px);
+}
+
+.wb-focus-race {
+  font-size: 11px;
+  font-weight: 750;
+  color: var(--wb-gold-deep);
+}
+
+.wb-focus-reason {
+  font-size: 12px;
+  color: var(--wb-ink-soft);
+}

@@ -24,6 +24,7 @@
     compare: [],
     officialGear: null,
     v9: null,
+    liveAdjust: null,
     context: null,
     raceMode: "cards",
     sort: "model",
@@ -137,6 +138,91 @@
     const race = races.find((r) => Number(r.raceNo) === Number(raceNo));
     const entry = race?.probabilities?.[String(horseNo)];
     return entry && finite(entry.pWin) ? entry : null;
+  }
+
+  function liveAdjustFor(raceNo, horseNo) {
+    const r = state.liveAdjust?.races?.[String(raceNo)];
+    if (!r) return null;
+    const entry = r.probabilities?.[String(horseNo)] || null;
+    const bw = r.bodyWeightAlerts?.[String(horseNo)] || null;
+    if (!entry && !bw) return null;
+    return {
+      ...(entry || {}),
+      bodyWeightAlert: bw,
+      intradayBias: r.intradayBias || null,
+    };
+  }
+
+  function computeFocusRunners({ minEdge = 0.05, maxItems = 5 } = {}) {
+    const races = state.meeting?.races;
+    if (!Array.isArray(races) || !races.length) return [];
+    const candidates = [];
+    for (const race of races) {
+      const mktMap = marketWinMapForRace(race.no);
+      for (const entry of (race.entries || [])) {
+        const no = runnerNumber(entry);
+        const live = liveAdjustFor(race.no, no);
+        if (live?.scratched) continue;
+        const v9 = v9For(race.no, no);
+        const effWin = finite(live?.pWin) ? live.pWin : (v9 ? v9.pWin : null);
+        const mkt = mktMap?.get(no) || null;
+        const edge = finite(effWin) && finite(mkt?.implied) ? effWin - mkt.implied : null;
+        const gearObj = officialGearFor(entry);
+        const newGear = Boolean(gearObj?.gear && /(?:^|\/)(?:B|BL|BO|CP|E|H|P|PC|SR|TT|V|XB)1(?:\b|\/|$)/.test(gearObj.gear));
+        const bwAlert = live?.bodyWeightAlert || null;
+        const reasons = [];
+        let score = 0;
+
+        if (finite(edge) && edge >= minEdge) {
+          reasons.push(`V9 優勢 +${(edge * 100).toFixed(1)}%`);
+          score += 100 + edge * 100;
+        }
+        if (newGear && finite(effWin) && effWin >= 0.08) {
+          reasons.push(`新配備 ${gearObj.gear}`);
+          score += 35 + effWin * 40;
+        }
+        if (bwAlert) {
+          const sign = bwAlert.deltaLbs > 0 ? "+" : "";
+          reasons.push(`體重 ${sign}${bwAlert.deltaLbs} 磅`);
+          score += 25;
+        }
+        if (!reasons.length) continue;
+
+        candidates.push({
+          raceNo: race.no,
+          horseNo: no,
+          name: runnerName(entry),
+          jockey: runnerValue(entry, "jockey") || "",
+          pWin: effWin,
+          odds: mkt?.odds ?? null,
+          edge,
+          reasons,
+          score,
+        });
+      }
+    }
+    candidates.sort((a, b) => b.score - a.score || a.raceNo - b.raceNo || a.horseNo - b.horseNo);
+    return candidates.slice(0, maxItems);
+  }
+
+  function renderFocusStrip() {
+    const items = computeFocusRunners();
+    if (!items.length) return "";
+    return `
+      <section class="wb-focus-strip" aria-label="今日焦點馬匹">
+        <div class="wb-focus-head">
+          <strong>今日焦點訊號</strong>
+          <span>最多顯示 ${items.length} 匹（V9 賠率優勢 ≥ +5% · 新配備 · 賽日異常）</span>
+        </div>
+        <div class="wb-focus-items">
+          ${items.map((item) => `
+            <button class="wb-focus-chip" type="button" data-wb-action="open-runner" data-race="${item.raceNo}" data-no="${item.horseNo}">
+              <span class="wb-focus-race">R${item.raceNo} · ${item.horseNo}號</span>
+              <strong>${esc(item.name)}</strong>
+              <span class="wb-focus-reason">${esc(item.reasons.join(" · "))}${item.odds ? ` · ${item.odds.toFixed(1)}倍` : ""}</span>
+            </button>`).join("")}
+        </div>
+      </section>`;
   }
 
   function extractSnapshotOdds(snap) {
@@ -554,6 +640,10 @@
     if (manifest.hasV8Prospective) {
       await optionalScript(`assets/data/v8-prospective-${date}.js`);
     }
+    delete window.LIVE_ADJUST_REGISTRY?.[date];
+    if (manifest.hasV8Prospective) {
+      await optionalScript(`assets/data/live-adjust-${date}.js`);
+    }
     if (manifest.hasContext) {
       await optionalScript(`assets/data/context-${date}.js`);
     }
@@ -562,6 +652,7 @@
     state.racebook = window.RACEBOOK_REGISTRY?.[date] || null;
     state.officialGear = window.OFFICIAL_GEAR_REGISTRY?.[date] || null;
     state.v9 = window.V8_PROSPECTIVE_REGISTRY?.[date] || null;
+    state.liveAdjust = window.LIVE_ADJUST_REGISTRY?.[date] || null;
     state.context = window.MARKET_CONTEXT?.meetingId === meeting.source?.meetingId ? window.MARKET_CONTEXT : null;
     state.sourceKind = "packaged";
     const route = routeFromHash();
@@ -614,7 +705,15 @@
       metricsText = `回溯對照（${retro.raceCount} 場）：WIN LL ${Number(retro.winLogLoss).toFixed(4)}｜頭馬入三 ${(Number(retro.top3) * 100).toFixed(1)}%（不計入確認門檻）`;
     }
     const pendingText = pending.length
-      ? `待結算賽前鎖定：${pending.map((p) => `${p.meetingId} (${p.raceCount}場)`).join("、")}`
+      ? `待結算賽前鎖定：${pending.map((p) => {
+        const sTag = Array.isArray(p.shadowLabels) && p.shadowLabels.length ? ` + 影子 ${p.shadowLabels.join("/")}` : "";
+        return `${p.meetingId} (${p.raceCount}場${sTag})`;
+      }).join("、")}`
+      : "";
+    const shadowClean = conf.shadowSummary?.clean || {};
+    const shadowEntries = Object.values(shadowClean);
+    const shadowText = shadowEntries.length
+      ? `影子模型配對：${shadowEntries.map((s) => `${s.modelShort || s.label} ΔLL ${Number(s.deltaWinLogLoss) >= 0 ? "+" : ""}${Number(s.deltaWinLogLoss).toFixed(4)} (${s.raceCount}場)`).join("；")}`
       : "";
 
     return `
@@ -627,6 +726,7 @@
           <summary>${esc(pendingText || metricsText)}</summary>
           <p class="wb-confirmation-meta">${esc(metricsText)}</p>
           ${pendingText ? `<p class="wb-confirmation-pending">${esc(pendingText)}</p>` : ""}
+          ${shadowText ? `<p class="wb-confirmation-meta">${esc(shadowText)}</p>` : ""}
         </details>
       </section>`;
   }
@@ -666,6 +766,7 @@
         <span class="wb-model-pill">${esc(modelText)}</span>
       </div>
       ${renderConfirmationPanel()}
+      ${renderFocusStrip()}
       ${hasSilks ? "" : `<div class="wb-notice wb-notice-gold"><span aria-hidden="true">ⓘ</span><span><strong>尚未包含綵衣及分段往績。</strong> 可按「取得／匯入馬簿」加入此賽日的 PDF；現有模型三駒保持不變。</span></div>`}
       <section class="wb-race-grid" aria-label="${esc(date)} 全日賽事">
         ${races.map((race, idx) => renderRaceCard(race, idx)).join("")}
@@ -1609,6 +1710,9 @@
     gearLabel,
     renderRunnerTable,
     renderConfirmationPanel,
+    renderFocusStrip,
+    computeFocusRunners,
+    liveAdjustFor,
     renderMarketView,
     v9For,
     marketWinFor,
