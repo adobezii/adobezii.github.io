@@ -13,25 +13,43 @@
 <body>
   <a class="skip-link" href="#workbench-main">跳到主要內容</a>
   <div class="wb-app" id="workbench-app">
-    <header class="wb-topbar">
-      <button class="wb-brand" type="button" data-wb-action="home" aria-label="回到全日賽事">
-        <span class="wb-brand-mark" aria-hidden="true">谷</span>
-        <span class="wb-brand-copy">
-          <strong>谷研</strong>
-          <small>賽馬工作台</small>
-        </span>
-      </button>
-
-      <div class="wb-topbar-tools">
-        <label class="wb-date-picker" for="wb-meeting-select">
-          <span>賽日</span>
-          <select id="wb-meeting-select" aria-label="選擇賽日"></select>
-        </label>
-        <button class="wb-button wb-button-primary wb-import-button" type="button" data-wb-action="open-import">
-          <span aria-hidden="true">＋</span><span>取得馬簿</span>
+    <header class="wb-topbar" id="wb-topbar">
+      <div class="wb-topbar-inner" id="wb-topbar-inner">
+        <button class="wb-brand" type="button" data-wb-action="home" aria-label="回到全日賽事">
+          <span class="wb-brand-mark" aria-hidden="true">谷</span>
+          <span class="wb-brand-copy">
+            <strong>谷研</strong>
+            <small>賽馬工作台</small>
+          </span>
         </button>
-        <button class="wb-icon-button" type="button" data-wb-action="toggle-theme" aria-label="切換淺色或深色外觀" title="切換外觀">◐</button>
-        <button class="wb-icon-button wb-text-button" type="button" data-wb-action="toggle-text" aria-label="切換大字模式" aria-pressed="false">大字</button>
+
+        <nav class="wb-site-nav" aria-label="主導覽">
+          <button
+            class="wb-icon-button wb-menu-button"
+            type="button"
+            popovertarget="wb-site-menu"
+            popovertargetaction="toggle"
+            aria-controls="wb-site-menu"
+            aria-label="開啟導覽選單"
+          >選單</button>
+          <ul id="wb-site-menu" class="wb-site-menu" popover="auto">
+            <li><a href="#overview" class="wb-nav-link" data-wb-nav="overview" aria-current="page">全日速覽</a></li>
+            <li><a href="#market" class="wb-nav-link" data-wb-nav="market">賠率與值博</a></li>
+            <li><a href="classic.html" class="wb-nav-link" id="wb-classic-nav-link">進階工具</a></li>
+          </ul>
+        </nav>
+
+        <div class="wb-topbar-tools">
+          <label class="wb-date-picker" for="wb-meeting-select">
+            <span>賽日</span>
+            <select id="wb-meeting-select" aria-label="選擇賽日"></select>
+          </label>
+          <button class="wb-button wb-button-primary wb-import-button" type="button" data-wb-action="open-import">
+            <span aria-hidden="true">＋</span><span>取得馬簿</span>
+          </button>
+          <button class="wb-icon-button" type="button" data-wb-action="toggle-theme" aria-label="切換淺色或深色外觀" title="切換外觀">◐</button>
+          <button class="wb-icon-button wb-text-button" type="button" data-wb-action="toggle-text" aria-label="切換大字模式" aria-pressed="false">大字</button>
+        </div>
       </div>
     </header>
 
@@ -43,8 +61,8 @@
     </main>
   </div>
 
-  <dialog class="wb-dialog wb-runner-dialog" id="wb-runner-dialog" aria-labelledby="wb-runner-title"></dialog>
-  <dialog class="wb-dialog wb-import-dialog" id="wb-import-dialog" aria-labelledby="wb-import-title"></dialog>
+  <dialog class="wb-dialog wb-runner-dialog" id="wb-runner-dialog" closedby="any" aria-labelledby="wb-runner-title"></dialog>
+  <dialog class="wb-dialog wb-import-dialog" id="wb-import-dialog" closedby="any" aria-labelledby="wb-import-title"></dialog>
   <div class="wb-toast" id="wb-toast" role="status" aria-live="polite"></div>
   <noscript>
     <p class="wb-noscript">此工作台需要 JavaScript 才能顯示賽事資料，請開啟瀏覽器的 JavaScript。</p>

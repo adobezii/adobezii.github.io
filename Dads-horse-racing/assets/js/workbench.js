@@ -23,6 +23,8 @@
     runnerNo: null,
     compare: [],
     officialGear: null,
+    v9: null,
+    context: null,
     raceMode: "cards",
     sort: "model",
     picksOnly: false,
@@ -127,6 +129,70 @@
 
   function runnerId(entry) {
     return entry?.id || `${runnerNumber(entry)}-${runnerValue(entry, "code") || ""}`;
+  }
+
+  function v9For(raceNo, horseNo) {
+    const races = state.v9?.races;
+    if (!Array.isArray(races)) return null;
+    const race = races.find((r) => Number(r.raceNo) === Number(raceNo));
+    const entry = race?.probabilities?.[String(horseNo)];
+    return entry && finite(entry.pWin) ? entry : null;
+  }
+
+  function extractSnapshotOdds(snap) {
+    if (!snap || typeof snap !== "object") return null;
+    const pq = snap.quote?.priceQuote;
+    if (pq && Number(pq.baseStakeCents) > 0 && Number(pq.dividendCents) > 0) {
+      return Number(pq.dividendCents) / Number(pq.baseStakeCents);
+    }
+    const candidates = [
+      snap.decimalOdds,
+      snap.quote?.value?.value,
+      snap.quote?.value,
+      snap.quote,
+    ];
+    for (const c of candidates) {
+      const n = Number(c);
+      if (Number.isFinite(n) && n > 1.0) return n;
+    }
+    return null;
+  }
+
+  function marketWinMapForRace(raceNo) {
+    const snaps = state.context?.snapshots;
+    if (!Array.isArray(snaps)) return null;
+    const quotes = new Map();
+    for (const snap of snaps) {
+      if (Number(snap.raceNo) !== Number(raceNo) || snap.pool !== "WIN" || snap.status !== "available") continue;
+      const key = String(snap.selectionKey || "");
+      const odds = extractSnapshotOdds(snap);
+      if (!key.startsWith("horse-") || !Number.isFinite(odds) || odds <= 1.0) continue;
+      const hno = Number(key.slice(6));
+      if (Number.isInteger(hno)) quotes.set(hno, odds);
+    }
+    if (!quotes.size) return null;
+    let sumInv = 0;
+    for (const odds of quotes.values()) sumInv += 1 / odds;
+    const out = new Map();
+    for (const [hno, odds] of quotes.entries()) {
+      out.set(hno, { odds, implied: sumInv > 0 ? (1 / odds) / sumInv : null });
+    }
+    return out;
+  }
+
+  function marketWinFor(raceNo, horseNo) {
+    return marketWinMapForRace(raceNo)?.get(Number(horseNo)) || null;
+  }
+
+  function weatherSummaryText() {
+    const w = state.context?.weather || (window.WEATHER_CONTEXT?.meetingId === state.meeting?.source?.meetingId ? window.WEATHER_CONTEXT : null);
+    if (!w) return "";
+    const parts = [];
+    if (w.scenario) parts.push(w.scenario === "wet" ? "濕地警戒" : "乾快");
+    if (finite(w.tempC)) parts.push(`${w.tempC}°C`);
+    if (finite(w.humPct)) parts.push(`濕度 ${w.humPct}%`);
+    if (Array.isArray(w.warnings) && w.warnings.length) parts.push(w.warnings.join("、"));
+    return parts.join(" · ");
   }
 
   function officialGearFor(entry) {
@@ -421,6 +487,7 @@
     if (match) return { view: "race", raceNo: Number(match[1]) };
     match = hash.match(/^#compare\/(\d+)/);
     if (match) return { view: "compare", raceNo: Number(match[1]) };
+    if (hash === "#market") return { view: "market" };
     if (/^#\/research\//.test(hash)) return { redirectClassic: true, hash };
     return { view: "overview" };
   }
@@ -442,6 +509,10 @@
     state.view = route.view;
     state.raceNo = route.raceNo || null;
     if (state.view !== "compare") state.compare = [];
+    const navMenu = document.getElementById("wb-site-menu");
+    if (navMenu?.matches?.(":popover-open") && typeof navMenu.hidePopover === "function") {
+      try { navMenu.hidePopover(); } catch (_) {}
+    }
     render();
     if (route.runnerNo) openRunner(route.raceNo, route.runnerNo, route.tab);
   }
@@ -479,10 +550,19 @@
     if (manifest.hasV991Prospective || date === DEFAULT_DATE) {
       await optionalScript(`assets/data/v991-prospective-${date}.js`);
     }
+    delete window.V8_PROSPECTIVE_REGISTRY?.[date];
+    if (manifest.hasV8Prospective) {
+      await optionalScript(`assets/data/v8-prospective-${date}.js`);
+    }
+    if (manifest.hasContext) {
+      await optionalScript(`assets/data/context-${date}.js`);
+    }
     state.date = date;
     state.meeting = meeting;
     state.racebook = window.RACEBOOK_REGISTRY?.[date] || null;
     state.officialGear = window.OFFICIAL_GEAR_REGISTRY?.[date] || null;
+    state.v9 = window.V8_PROSPECTIVE_REGISTRY?.[date] || null;
+    state.context = window.MARKET_CONTEXT?.meetingId === meeting.source?.meetingId ? window.MARKET_CONTEXT : null;
     state.sourceKind = "packaged";
     const route = routeFromHash();
     state.view = route.view;
@@ -543,8 +623,11 @@
           <strong>前瞻確認進度（乾淨前瞻帳本）</strong>
           <span class="wb-model-pill">${esc(`${prog.meetings}/${targets.meetings} 賽日 · ${prog.races}/${targets.races} 場`)}</span>
         </div>
-        <p class="wb-confirmation-meta">${esc(metricsText)}</p>
-        ${pendingText ? `<p class="wb-confirmation-pending">${esc(pendingText)}</p>` : ""}
+        <details class="wb-confirmation-details">
+          <summary>${esc(pendingText || metricsText)}</summary>
+          <p class="wb-confirmation-meta">${esc(metricsText)}</p>
+          ${pendingText ? `<p class="wb-confirmation-pending">${esc(pendingText)}</p>` : ""}
+        </details>
       </section>`;
   }
 
@@ -585,7 +668,7 @@
       ${renderConfirmationPanel()}
       ${hasSilks ? "" : `<div class="wb-notice wb-notice-gold"><span aria-hidden="true">ⓘ</span><span><strong>尚未包含綵衣及分段往績。</strong> 可按「取得／匯入馬簿」加入此賽日的 PDF；現有模型三駒保持不變。</span></div>`}
       <section class="wb-race-grid" aria-label="${esc(date)} 全日賽事">
-        ${races.map((race) => renderRaceCard(race)).join("")}
+        ${races.map((race, idx) => renderRaceCard(race, idx)).join("")}
       </section>
       ${state.officialGear ? `<p class="wb-panel-note" role="note">官方配備擷取時間：${esc(new Date(state.officialGear.capturedAt).toLocaleString("zh-HK", {timeZone: "Asia/Hong_Kong"}))}（香港時間）。V9 Base／Gear 獨贏率：${pairStatus()}。三駒研究候選獨立顯示。</p>` : ""}
       <div class="wb-section-nav">
@@ -593,7 +676,7 @@
       </div>`;
   }
 
-  function renderRaceCard(race) {
+  function renderRaceCard(race, cardIndex = 0) {
     const model = modelForRace(race);
     const picks = model.picks;
     const detailRows = picks.map((entry, index) => {
@@ -606,7 +689,8 @@
         <small>${esc(runnerValue(entry, "jockey"))} · ${esc(metric)}</small>
       </div>`;
     }).join("");
-    return `<article class="wb-race-card" data-race-card="${race.no}">
+    const deferClass = cardIndex >= 3 ? " wb-race-card-deferred" : "";
+    return `<article class="wb-race-card${deferClass}" data-race-card="${race.no}">
       <div class="wb-race-card-head">
         <span class="wb-race-number">${String(race.no).padStart(2, "0")}</span>
         <div class="wb-race-card-title">
@@ -636,12 +720,18 @@
 
   function renderPick(race, entry, index) {
     const no = runnerNumber(entry);
+    const v9 = v9For(race.no, no);
+    const mkt = marketWinFor(race.no, no);
+    const metaBadges = [];
+    if (v9) metaBadges.push(`V9 ${formatPercent(v9.pWin)}`);
+    if (mkt) metaBadges.push(`${mkt.odds.toFixed(1)}倍`);
     return `<button class="wb-pick" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}" aria-label="查看 ${runnerName(entry)}">
       <span class="wb-pick-rank" aria-hidden="true">${index + 1}</span>
       <span class="wb-silk-stage">${silkMarkup(entry, race.no, "pick")}</span>
       <span class="wb-pick-number"><b>${no}</b> 號</span>
       <span class="wb-pick-name">${esc(runnerName(entry))}</span>
       <span class="wb-pick-jockey">${esc(runnerValue(entry, "jockey"))}</span>
+      ${metaBadges.length ? `<span class="wb-pick-market">${esc(metaBadges.join(" · "))}</span>` : ""}
     </button>`;
   }
 
@@ -733,23 +823,84 @@
   }
 
   function renderRunnerTable(race, entries) {
-    return `<div class="wb-table-wrap" role="region" aria-label="第 ${race.no} 場出賽馬資料" tabindex="0"><table class="wb-table">
-      <thead><tr><th scope="col">比較</th><th scope="col">馬匹</th><th scope="col">騎師／練馬師</th><th scope="col">檔位</th><th scope="col">負磅</th><th scope="col">配備</th><th scope="col">V9 獨贏率 Base／Gear</th><th scope="col">評分</th><th scope="col">近績</th><th scope="col">模型</th></tr></thead>
+    const captionId = `wb-table-caption-${race.no}`;
+    return `<div class="wb-table-wrap" role="region" aria-labelledby="${captionId}" tabindex="0"><table class="wb-table">
+      <caption id="${captionId}" class="skip-link">第 ${race.no} 場出賽馬資料</caption>
+      <thead><tr><th scope="col">馬匹</th><th scope="col">比較</th><th scope="col">騎師／練馬師</th><th scope="col">檔位</th><th scope="col">負磅</th><th scope="col">配備</th><th scope="col">V9 獨贏率 Base／Gear</th><th scope="col">獨贏賠率</th><th scope="col">評分</th><th scope="col">近績</th><th scope="col">三駒模型</th></tr></thead>
       <tbody>${entries.map((entry) => {
         const no = runnerNumber(entry);
         const info = modelForRunner(race, entry);
         const checked = state.compare.includes(no);
+        const v9 = v9For(race.no, no);
+        const mkt = marketWinFor(race.no, no);
+        const v9Cell = state.officialGear ? pairedWinLabel(entry) : (v9 ? formatPercent(v9.pWin) : "—");
+        const oddsCell = mkt ? `${mkt.odds.toFixed(1)} (${formatPercent(mkt.implied)})` : "—";
         return `<tr>
-          <td><label class="wb-check"><input type="checkbox" data-wb-compare="${no}"${checked ? " checked" : ""}${!checked && state.compare.length >= MAX_COMPARE ? " disabled" : ""} aria-label="比較 ${esc(runnerName(entry))}"></label></td>
-          <td><div class="wb-table-horse">${silkMarkup(entry, race.no, "table")}<button class="wb-table-link" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}">${no} 號 · ${esc(runnerName(entry))}</button></div></td>
-          <td>${esc(runnerValue(entry, "jockey"))}<br><small>${esc(runnerValue(entry, "trainer"))}</small></td>
-          <td>${esc(runnerValue(entry, "draw") ?? "—")}</td><td>${esc(runnerValue(entry, "weight") ?? "—")}</td>
-          <td>${esc(gearLabel(entry).text)}${gearLabel(entry).official ? " · 官方" : ""}</td><td>${esc(pairedWinLabel(entry))}</td>
-          <td>${esc(runnerValue(entry, "rating") ?? "—")}</td><td>${esc(runnerValue(entry, "form") || "—")}</td>
-          <td>${info.picked ? `${info.rank} · ${info.pTop3 != null ? formatPercent(info.pTop3) : formatScore(info.score)}` : "—"}</td>
+          <th scope="row"><div class="wb-table-horse">${silkMarkup(entry, race.no, "table")}<button class="wb-table-link" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}">${no} 號 · ${esc(runnerName(entry))}</button></div></th>
+          <td data-col="cmp"><label class="wb-check"><input type="checkbox" data-wb-compare="${no}"${checked ? " checked" : ""}${!checked && state.compare.length >= MAX_COMPARE ? " disabled" : ""} aria-label="比較 ${esc(runnerName(entry))}"></label></td>
+          <td data-col="jt">${esc(runnerValue(entry, "jockey"))}<br><small>${esc(runnerValue(entry, "trainer"))}</small></td>
+          <td data-col="draw">${esc(runnerValue(entry, "draw") ?? "—")}</td><td data-col="wt">${esc(runnerValue(entry, "weight") ?? "—")}</td>
+          <td data-col="gear">${esc(gearLabel(entry).text)}${gearLabel(entry).official ? " · 官方" : ""}</td><td data-col="v9">${esc(v9Cell)}</td>
+          <td data-col="odds">${esc(oddsCell)}</td>
+          <td data-col="rtg">${esc(runnerValue(entry, "rating") ?? "—")}</td><td data-col="form">${esc(runnerValue(entry, "form") || "—")}</td>
+          <td data-col="model">${info.picked ? `${info.rank} · ${info.pTop3 != null ? formatPercent(info.pTop3) : formatScore(info.score)}` : "—"}</td>
         </tr>`;
       }).join("")}</tbody>
     </table></div>`;
+  }
+
+  function renderMarketView() {
+    const meeting = state.meeting;
+    const races = meeting?.races || [];
+    const weatherText = weatherSummaryText();
+    const cards = races.map((race, idx) => {
+      const rows = race.entries
+        .map((entry) => {
+          const no = runnerNumber(entry);
+          const v9 = v9For(race.no, no);
+          const mkt = marketWinFor(race.no, no);
+          const edge = v9 && mkt && finite(mkt.implied) ? v9.pWin - mkt.implied : null;
+          return { entry, no, v9, mkt, edge };
+        })
+        .sort((a, b) => (b.v9?.pWin ?? -1) - (a.v9?.pWin ?? -1) || a.no - b.no)
+        .slice(0, 4);
+      const deferClass = idx >= 3 ? " wb-race-card-deferred" : "";
+      return `<article class="wb-market-card${deferClass}">
+        <div class="wb-race-card-head">
+          <span class="wb-race-number">${String(race.no).padStart(2, "0")}</span>
+          <div class="wb-race-card-title">
+            <h2>${esc(raceTitle(race))}</h2>
+            <div class="wb-race-card-meta">
+              <span class="wb-time">${esc(raceTime(race))}</span>
+              <span>${esc(raceDistance(race) || "—")} 米</span>
+              <span>${esc(surfaceName(race))}</span>
+            </div>
+          </div>
+        </div>
+        <div class="wb-market-rows">
+          ${rows.map(({ entry, no, v9, mkt, edge }) => {
+            const edgeTxt = finite(edge) ? `${edge >= 0 ? "+" : ""}${(edge * 100).toFixed(1)}%` : "—";
+            return `<button class="wb-market-row" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}">
+              <span><strong>${no} 號 ${esc(runnerName(entry))}</strong></span>
+              <span>V9 ${v9 ? formatPercent(v9.pWin) : "—"} · ${mkt ? `${mkt.odds.toFixed(1)}倍` : "未開盤"} · <b class="${finite(edge) && edge > 0.02 ? "wb-edge-pos" : ""}">${esc(edgeTxt)}</b></span>
+            </button>`;
+          }).join("")}
+        </div>
+      </article>`;
+    }).join("");
+    main.innerHTML = `
+      <section class="wb-page-head">
+        <div>
+          <p class="wb-eyebrow">${esc(venueName(meeting))}${weatherText ? ` · ${esc(weatherText)}` : ""}</p>
+          <h1>${esc(shortDate(state.date))} · 賠率與 V9 值博速覽</h1>
+          <p class="wb-page-summary">同頁並排對照 V9 勝率與最新公開獨贏賠率；點按任一駒即開啟馬簿綵衣與往績。</p>
+        </div>
+        <div class="wb-head-actions">
+          <button class="wb-button" type="button" data-wb-action="home">← 返回全日速覽</button>
+          <a class="wb-button wb-button-gold" href="classic.html?meeting=${encodeURIComponent(state.date)}">開啟過關與覆盤</a>
+        </div>
+      </section>
+      <section class="wb-market-grid" aria-label="各場賠率與值博對照">${cards}</section>`;
   }
 
   function renderCompare(raceNo) {
@@ -973,11 +1124,25 @@
           </div>
         </section>
         <div class="wb-tabs" role="tablist" aria-label="馬匹資料分類">
-          ${tabs.map(([key, label]) => `<button type="button" role="tab" aria-selected="${state.tab === key}" data-wb-action="set-tab" data-tab="${key}">${label}</button>`).join("")}
+          ${tabs.map(([key, label]) => `<button type="button" id="wb-tab-${key}" role="tab" aria-selected="${state.tab === key}" data-wb-action="set-tab" data-tab="${key}">${label}</button>`).join("")}
         </div>
-        <div role="tabpanel">${renderRunnerTab(race, entry, enrichment)}</div>
+        ${tabs.map(([key]) => {
+          const isActive = state.tab === key;
+          const panelHtml = key === "form" ? renderFormPanel(entry, enrichment)
+            : key === "stats" ? renderStatPanel(entry)
+            : key === "pace" ? renderPacePanel(enrichment)
+            : key === "original" ? renderOriginalPanel(enrichment)
+            : renderProfilePanel(race, entry, enrichment);
+          return `<div class="wb-tabpanel" role="tabpanel" aria-labelledby="wb-tab-${key}" data-wb-panel="${key}"${isActive ? ' tabindex="0"' : ' hidden="until-found"'}><div class="wb-tabpanel-body">${panelHtml}</div></div>`;
+        }).join("")}
       </div>
     </div>`;
+    const activeTabBtn = runnerDialog.querySelector(`[data-wb-action="set-tab"][data-tab="${state.tab}"]`);
+    if (activeTabBtn && typeof activeTabBtn.scrollIntoView === "function") {
+      try {
+        activeTabBtn.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
+      } catch (_) {}
+    }
     if (!runnerDialog.open) {
       lastFocus = document.activeElement;
       runnerDialog.showModal();
@@ -1017,11 +1182,28 @@
     main.querySelector(".wb-page-head")?.after(notice);
   }
 
+  function syncNavCurrent() {
+    const links = document.querySelectorAll?.("[data-wb-nav]") || [];
+    for (const link of links) {
+      const targetView = link.dataset?.wbNav;
+      const active = (targetView === "market" && state.view === "market")
+        || (targetView === "overview" && state.view !== "market");
+      if (active) link.setAttribute("aria-current", "page");
+      else link.removeAttribute?.("aria-current");
+    }
+    const classicLink = document.getElementById("wb-classic-nav-link");
+    if (classicLink && state.date) {
+      classicLink.href = `classic.html?meeting=${encodeURIComponent(state.date)}`;
+    }
+  }
+
   function render() {
     if (!state.meeting) return;
     if (state.view === "race") renderRace(state.raceNo);
     else if (state.view === "compare") renderCompare(state.raceNo);
+    else if (state.view === "market") renderMarketView();
     else overview();
+    syncNavCurrent();
     updateDocumentTitle();
   }
 
@@ -1321,18 +1503,85 @@
     }
   }
 
+  function attachDialogBackdropFallback(dialogEl, onClose) {
+    if (!dialogEl) return;
+    const hasNativeClosedBy = typeof window.HTMLDialogElement !== "undefined"
+      && "closedBy" in window.HTMLDialogElement.prototype;
+    if (hasNativeClosedBy) return;
+    dialogEl.addEventListener("click", (event) => {
+      if (event.target !== dialogEl) return;
+      if (typeof dialogEl.getBoundingClientRect === "function") {
+        const rect = dialogEl.getBoundingClientRect();
+        const inside = rect.top <= event.clientY && event.clientY <= rect.top + rect.height
+          && rect.left <= event.clientX && event.clientX <= rect.left + rect.width;
+        if (inside) return;
+      }
+      onClose();
+    });
+  }
+
+  function initResponsiveChrome() {
+    const header = document.getElementById("wb-topbar");
+    const inner = document.getElementById("wb-topbar-inner");
+    const menu = document.getElementById("wb-site-menu");
+    if (header && inner && menu && typeof window.ResizeObserver === "function") {
+      let lastCollapsedWidth = 0;
+      const syncNavLayout = () => {
+        const isWideNow = header.classList.contains("is-wide");
+        if (!isWideNow && inner.clientWidth <= lastCollapsedWidth) return;
+        const wasOpen = Boolean(menu.matches?.(":popover-open"));
+        header.classList.add("is-measuring", "is-wide");
+        const fits = inner.scrollWidth <= inner.clientWidth;
+        header.classList.toggle("is-wide", fits);
+        if (fits) {
+          menu.removeAttribute("popover");
+        } else {
+          lastCollapsedWidth = inner.clientWidth;
+          menu.setAttribute("popover", "auto");
+          if (wasOpen && typeof menu.showPopover === "function") {
+            try { menu.showPopover(); } catch (_) {}
+          }
+        }
+        if (typeof window.requestAnimationFrame === "function") {
+          window.requestAnimationFrame(() => header.classList.remove("is-measuring"));
+        } else {
+          header.classList.remove("is-measuring");
+        }
+      };
+      const ro = new window.ResizeObserver(syncNavLayout);
+      ro.observe(header);
+      syncNavLayout();
+    }
+
+    const supportsScrollState = Boolean(window.CSS?.supports?.("container-type", "scroll-state"));
+    if (header && !supportsScrollState) {
+      let lastY = window.scrollY || 0;
+      window.addEventListener("scroll", () => {
+        const maxScroll = Math.max(0, (document.documentElement?.scrollHeight || 0) - (window.innerHeight || 0));
+        const y = Math.max(0, Math.min(window.scrollY || 0, maxScroll));
+        if (y === lastY) return;
+        header.classList.toggle("is-hidden", y > lastY && y > (header.offsetHeight || 56));
+        lastY = y;
+      }, { passive: true });
+    }
+  }
+
   function boot() {
     applyPreferences();
+    initResponsiveChrome();
     state.manifest = window.MEETINGS_MANIFEST?.meetings || [];
     document.addEventListener("click", handleClick);
     document.addEventListener("change", handleChange);
     window.addEventListener("popstate", syncRoute);
     window.addEventListener("hashchange", syncRoute);
-    runnerDialog.addEventListener("click", (event) => {
-      if (event.target === runnerDialog) closeRunner();
-    });
-    importDialog.addEventListener("click", (event) => {
-      if (event.target === importDialog) importDialog.close();
+    attachDialogBackdropFallback(runnerDialog, closeRunner);
+    attachDialogBackdropFallback(importDialog, () => importDialog.close());
+    runnerDialog.addEventListener("beforematch", (event) => {
+      const panel = event.target?.closest?.("[data-wb-panel]");
+      if (panel?.dataset?.wbPanel && panel.dataset.wbPanel !== state.tab) {
+        state.tab = panel.dataset.wbPanel;
+        renderRunnerDialog();
+      }
     });
     const urlDate = new URL(location.href).searchParams.get("meeting");
     const routeDate = location.hash.match(/^#\/meetings\/(\d{4}-\d{2}-\d{2})/)?.[1];
@@ -1360,6 +1609,9 @@
     gearLabel,
     renderRunnerTable,
     renderConfirmationPanel,
+    renderMarketView,
+    v9For,
+    marketWinFor,
     getImported,
     saveImported,
     removeImported,

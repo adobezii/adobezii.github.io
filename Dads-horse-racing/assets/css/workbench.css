@@ -2002,3 +2002,334 @@ html[data-theme="dark"] .wb-tabs button[aria-selected="true"] {
     transition-duration: .01ms !important;
   }
 }
+
+/* === Modern Web Guidance Enhancements (Track A) === */
+
+html {
+  container-type: scroll-state;
+}
+
+.wb-topbar {
+  transition: transform 0.2s ease;
+}
+
+.wb-topbar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  inline-size: 100%;
+  max-inline-size: 1320px;
+  margin-inline: auto;
+}
+
+.wb-topbar-inner > * {
+  flex-shrink: 0;
+}
+
+.wb-topbar.is-measuring * {
+  transition: none !important;
+}
+
+@container scroll-state((scrolled: bottom) and (scrollable: top)) {
+  .wb-topbar {
+    transform: translateY(-100%);
+  }
+}
+
+.wb-topbar.is-hidden:not(:focus-within) {
+  transform: translateY(-100%);
+}
+
+.wb-topbar:focus-within {
+  transform: none;
+}
+
+:target {
+  scroll-margin-top: 4.5rem;
+}
+
+/* Responsive Site Navigation (navbar guide) */
+.wb-site-nav {
+  display: flex;
+  align-items: center;
+}
+
+.wb-menu-button {
+  anchor-name: --wb-menu-button;
+  padding-inline: 12px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.wb-site-menu {
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+  border-radius: 14px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+  box-shadow: var(--wb-shadow-lg, 0 12px 32px rgb(0 0 0 / 0.16));
+  position: fixed;
+  inset: auto;
+  inset-block-start: 4.5rem;
+  inset-block-start: anchor(--wb-menu-button bottom);
+  inset-inline-end: 1rem;
+  inline-size: min(80dvw, 18rem);
+  max-inline-size: calc(100dvw - 2rem);
+  max-block-size: calc(100dvh - 6rem);
+  overflow: auto;
+}
+
+.wb-site-menu:is(:popover-open, .\:popover-open) {
+  display: grid;
+  gap: 4px;
+}
+
+@supports not selector(:popover-open) {
+  .wb-site-menu[popover]:not(.\:popover-open) {
+    display: none;
+  }
+}
+
+.wb-nav-link {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 40px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  color: var(--wb-ink);
+  text-decoration: none;
+  font-size: 14px;
+  font-weight: 600;
+  position: relative;
+  white-space: nowrap;
+}
+
+.wb-nav-link[aria-current="page"] {
+  color: var(--wb-accent, #8b5e1a);
+  background: color-mix(in srgb, var(--wb-gold-soft) 65%, transparent);
+}
+
+.wb-nav-link[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 10px 3px;
+  border-block-end: 2.5px solid currentColor;
+}
+
+.wb-topbar.is-wide .wb-menu-button {
+  display: none;
+}
+
+.wb-topbar.is-wide .wb-site-menu {
+  position: static;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  inline-size: auto;
+  max-inline-size: none;
+  max-block-size: none;
+  overflow: visible;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.wb-topbar.is-wide .wb-site-menu::backdrop {
+  display: none;
+}
+
+/* Below-the-fold deferred rendering (defer-rendering-heavy-content guide) */
+.wb-race-card-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 340px;
+}
+
+/* Compact confirmation disclosure (content-first-noise-reduction guide) */
+.wb-confirmation-details {
+  margin-top: 6px;
+}
+
+.wb-confirmation-details summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--wb-ink-soft);
+}
+
+/* Single-row scrollable tabs with non-color indicator & until-found panel wrapper (tabs guide) */
+.wb-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 4px;
+  scroll-snap-type: inline proximity;
+  scroll-padding-inline: 1rem;
+  border-block-end: 1px solid var(--wb-border);
+}
+
+.wb-tabs [role="tab"] {
+  flex: none;
+  position: relative;
+  scroll-snap-align: start;
+  white-space: nowrap;
+}
+
+.wb-tabs [role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 4px 0;
+  border-block-end: 3px solid var(--wb-accent, #8b5e1a);
+}
+
+.wb-tabpanel {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+}
+
+.wb-tabpanel-body {
+  padding-block: 14px 4px;
+}
+
+/* Responsive data table with sticky headers & @container card stack (responsive-table guide) */
+.wb-table-wrap {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(640px, 76dvh);
+  container-type: inline-size;
+  border-radius: 14px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+}
+
+.wb-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  inline-size: 100%;
+}
+
+.wb-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: var(--wb-surface);
+}
+
+.wb-table tbody th[scope="row"] {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background: var(--wb-surface);
+  text-align: start;
+  font-weight: 600;
+}
+
+@container (width < 600px) {
+  .wb-table,
+  .wb-table thead,
+  .wb-table tbody,
+  .wb-table tr,
+  .wb-table th,
+  .wb-table td {
+    display: block;
+  }
+
+  .wb-table thead {
+    display: none;
+  }
+
+  .wb-table tr {
+    margin-block-end: 12px;
+    padding: 10px 12px;
+    border-block-end: 1px solid var(--wb-border);
+  }
+
+  .wb-table tbody th[scope="row"] {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    padding-block: 6px;
+    border-block-end: 1px dashed var(--wb-border);
+  }
+
+  .wb-table {
+    --label-cmp: "比較";
+    --label-jt: "騎師／練馬師";
+    --label-draw: "檔位";
+    --label-wt: "負磅";
+    --label-gear: "配備";
+    --label-v9: "V9 獨贏率";
+    --label-odds: "獨贏賠率";
+    --label-rtg: "評分";
+    --label-form: "近績";
+    --label-model: "三駒模型";
+  }
+
+  .wb-table td {
+    padding: 4px 0;
+    border: 0;
+  }
+
+  .wb-table td[data-col="cmp"]::before { content: var(--label-cmp) "："; color: var(--wb-ink-soft); }
+  .wb-table td[data-col="jt"]::before { content: var(--label-jt) "："; color: var(--wb-ink-soft); }
+  .wb-table td[data-col="draw"]::before { content: var(--label-draw) "："; color: var(--wb-ink-soft); }
+  .wb-table td[data-col="wt"]::before { content: var(--label-wt) "："; color: var(--wb-ink-soft); }
+  .wb-table td[data-col="gear"]::before { content: var(--label-gear) "："; color: var(--wb-ink-soft); }
+  .wb-table td[data-col="v9"]::before { content: var(--label-v9) "："; color: var(--wb-ink-soft); }
+  .wb-table td[data-col="odds"]::before { content: var(--label-odds) "："; color: var(--wb-ink-soft); }
+  .wb-table td[data-col="rtg"]::before { content: var(--label-rtg) "："; color: var(--wb-ink-soft); }
+  .wb-table td[data-col="form"]::before { content: var(--label-form) "："; color: var(--wb-ink-soft); }
+  .wb-table td[data-col="model"]::before { content: var(--label-model) "："; color: var(--wb-ink-soft); }
+}
+
+/* Integrated Market & Edge View */
+.wb-pick-market {
+  display: inline-flex;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--wb-ink-soft);
+  margin-top: 2px;
+}
+
+.wb-edge-pos {
+  color: #137333;
+  font-weight: 700;
+}
+
+.wb-market-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  gap: 16px;
+}
+
+.wb-market-card {
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+  box-shadow: var(--wb-shadow-sm);
+}
+
+.wb-market-rows {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.wb-market-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--wb-gold-soft) 35%, transparent);
+  border: 0;
+  inline-size: 100%;
+  text-align: start;
+  cursor: pointer;
+  color: inherit;
+}
