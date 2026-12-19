@@ -410,6 +410,30 @@ html[data-theme="dark"] .wb-button-primary {
   font-size: 14px;
 }
 
+.wb-confirmation-panel {
+  margin-bottom: 18px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--wb-border) 88%, transparent);
+  background: var(--wb-surface);
+  box-shadow: var(--wb-shadow-sm);
+}
+
+.wb-confirmation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.wb-confirmation-meta,
+.wb-confirmation-pending {
+  margin: 4px 0 0;
+  color: var(--wb-ink-soft);
+  font-size: 13.5px;
+}
+
 .wb-model-pill {
   flex: 0 0 auto;
   padding: 7px 12px;

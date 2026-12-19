@@ -516,6 +516,38 @@
     return `<span class="wb-silk-missing" aria-label="未有 PDF 綵衣">未匯入<br>PDF 綵衣</span>`;
   }
 
+  function renderConfirmationPanel() {
+    const conf = window.PROSPECTIVE_CONFIRMATION;
+    if (!conf || !conf.cleanProgress) return "";
+    const prog = conf.cleanProgress;
+    const targets = conf.targets || { meetings: 30, races: 300 };
+    const clean = conf.cleanSummary;
+    const pending = Array.isArray(conf.pendingLockedMeetings) ? conf.pendingLockedMeetings : [];
+    const retro = conf.retroactiveSummary;
+
+    let metricsText = "等待首場乾淨前瞻結算中。";
+    if (clean && clean.raceCount > 0) {
+      const mkt = clean.marketWinLogLoss != null ? `｜市場 ${Number(clean.marketWinLogLoss).toFixed(4)}` : "";
+      const roi = clean.flatWin1Roi != null ? `｜平注 ROI ${(Number(clean.flatWin1Roi) * 100).toFixed(1)}%` : "";
+      metricsText = `已結算實績：WIN LL ${Number(clean.winLogLoss).toFixed(4)}${mkt}｜頭馬 ${(Number(clean.top1) * 100).toFixed(1)}%｜前三 ${(Number(clean.top3) * 100).toFixed(1)}%${roi}`;
+    } else if (retro && retro.raceCount > 0) {
+      metricsText = `回溯對照（${retro.raceCount} 場）：WIN LL ${Number(retro.winLogLoss).toFixed(4)}｜頭馬入三 ${(Number(retro.top3) * 100).toFixed(1)}%（不計入確認門檻）`;
+    }
+    const pendingText = pending.length
+      ? `待結算賽前鎖定：${pending.map((p) => `${p.meetingId} (${p.raceCount}場)`).join("、")}`
+      : "";
+
+    return `
+      <section class="wb-confirmation-panel" aria-label="前瞻確認進度">
+        <div class="wb-confirmation-head">
+          <strong>前瞻確認進度（乾淨前瞻帳本）</strong>
+          <span class="wb-model-pill">${esc(`${prog.meetings}/${targets.meetings} 賽日 · ${prog.races}/${targets.races} 場`)}</span>
+        </div>
+        <p class="wb-confirmation-meta">${esc(metricsText)}</p>
+        ${pendingText ? `<p class="wb-confirmation-pending">${esc(pendingText)}</p>` : ""}
+      </section>`;
+  }
+
   function overview() {
     const meeting = state.meeting;
     if (!meeting) return renderFailure(new Error("沒有可顯示的賽日資料。"));
@@ -550,6 +582,7 @@
         </div>
         <span class="wb-model-pill">${esc(modelText)}</span>
       </div>
+      ${renderConfirmationPanel()}
       ${hasSilks ? "" : `<div class="wb-notice wb-notice-gold"><span aria-hidden="true">ⓘ</span><span><strong>尚未包含綵衣及分段往績。</strong> 可按「取得／匯入馬簿」加入此賽日的 PDF；現有模型三駒保持不變。</span></div>`}
       <section class="wb-race-grid" aria-label="${esc(date)} 全日賽事">
         ${races.map((race) => renderRaceCard(race)).join("")}
@@ -1326,6 +1359,7 @@
     pairedWinLabel,
     gearLabel,
     renderRunnerTable,
+    renderConfirmationPanel,
     getImported,
     saveImported,
     removeImported,
