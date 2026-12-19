@@ -89,7 +89,7 @@ window.MEETINGS_MANIFEST = {
       "serviceEnabled": false,
       "importEnabled": true,
       "hasPostrace": false,
-      "hasContext": false,
+      "hasContext": true,
       "hasSheet": false,
       "hasV7Prospective": false,
       "hasV8Prospective": true,
