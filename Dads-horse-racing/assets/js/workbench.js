@@ -24,6 +24,7 @@
     compare: [],
     officialGear: null,
     v9: null,
+    v10Shadow: null,
     liveAdjust: null,
     context: null,
     raceMode: "cards",
@@ -140,6 +141,30 @@
     return entry && finite(entry.pWin) ? entry : null;
   }
 
+  function v10For(raceNo, horseNo) {
+    const races = state.v10Shadow?.races;
+    if (!Array.isArray(races)) return null;
+    const race = races.find((r) => Number(r.raceNo) === Number(raceNo));
+    const entry = race?.probabilities?.[String(horseNo)];
+    return entry && finite(entry.pWin) ? entry : null;
+  }
+
+  function top1HorseNoFromRegistry(registryObj, raceNo) {
+    const races = registryObj?.races;
+    if (!Array.isArray(races)) return null;
+    const race = races.find((r) => Number(r.raceNo) === Number(raceNo));
+    if (!race?.probabilities) return null;
+    let bestNo = null;
+    let bestP = -1;
+    for (const [k, v] of Object.entries(race.probabilities)) {
+      if (v && finite(v.pWin) && v.pWin > bestP) {
+        bestP = v.pWin;
+        bestNo = Number(k);
+      }
+    }
+    return bestNo;
+  }
+
   function liveAdjustFor(raceNo, horseNo) {
     const r = state.liveAdjust?.races?.[String(raceNo)];
     if (!r) return null;
@@ -164,9 +189,13 @@
         const live = liveAdjustFor(race.no, no);
         if (live?.scratched) continue;
         const v9 = v9For(race.no, no);
+        const v10 = v10For(race.no, no);
         const effWin = finite(live?.pWin) ? live.pWin : (v9 ? v9.pWin : null);
         const mkt = mktMap?.get(no) || null;
         const edge = finite(effWin) && finite(mkt?.implied) ? effWin - mkt.implied : null;
+        const v9Top1 = top1HorseNoFromRegistry(state.v9, race.no);
+        const v10Top1 = top1HorseNoFromRegistry(state.v10Shadow, race.no);
+        const isV10DivergentPick = Boolean(v10 && v9Top1 != null && v10Top1 === no && v10Top1 !== v9Top1);
         const gearObj = officialGearFor(entry);
         const newGear = Boolean(gearObj?.gear && /(?:^|\/)(?:B|BL|BO|CP|E|H|P|PC|SR|TT|V|XB)1(?:\b|\/|$)/.test(gearObj.gear));
         const bwAlert = live?.bodyWeightAlert || null;
@@ -176,6 +205,10 @@
         if (finite(edge) && edge >= minEdge) {
           reasons.push(`V9 優勢 +${(edge * 100).toFixed(1)}%`);
           score += 100 + edge * 100;
+        }
+        if (isV10DivergentPick) {
+          reasons.push(`V10.0 首選 ${formatPercent(v10.pWin)}`);
+          score += 55 + v10.pWin * 60;
         }
         if (newGear && finite(effWin) && effWin >= 0.08) {
           reasons.push(`新配備 ${gearObj.gear}`);
@@ -640,6 +673,11 @@
     if (manifest.hasV8Prospective) {
       await optionalScript(`assets/data/v8-prospective-${date}.js`);
     }
+    delete window.V10_SHADOW_REGISTRY?.[date];
+    if (manifest.hasV8Prospective) {
+      const loadedFull = await optionalScript(`assets/data/v10-full-shadow-${date}.js`);
+      if (!loadedFull) await optionalScript(`assets/data/v10-shadow-${date}.js`);
+    }
     delete window.LIVE_ADJUST_REGISTRY?.[date];
     if (manifest.hasV8Prospective) {
       await optionalScript(`assets/data/live-adjust-${date}.js`);
@@ -652,6 +690,7 @@
     state.racebook = window.RACEBOOK_REGISTRY?.[date] || null;
     state.officialGear = window.OFFICIAL_GEAR_REGISTRY?.[date] || null;
     state.v9 = window.V8_PROSPECTIVE_REGISTRY?.[date] || null;
+    state.v10Shadow = window.V10_SHADOW_REGISTRY?.[date] || null;
     state.liveAdjust = window.LIVE_ADJUST_REGISTRY?.[date] || null;
     state.context = window.MARKET_CONTEXT?.meetingId === meeting.source?.meetingId ? window.MARKET_CONTEXT : null;
     state.sourceKind = "packaged";
@@ -790,6 +829,10 @@
         <small>${esc(runnerValue(entry, "jockey"))} · ${esc(metric)}</small>
       </div>`;
     }).join("");
+    const v9Top1 = top1HorseNoFromRegistry(state.v9, race.no);
+    const v10Top1 = top1HorseNoFromRegistry(state.v10Shadow, race.no);
+    const v10DivEntry = (v9Top1 != null && v10Top1 != null && v10Top1 !== v9Top1) ? runnerByNo(race, v10Top1) : null;
+    const v10DivProb = v10DivEntry ? v10For(race.no, v10Top1) : null;
     const deferClass = cardIndex >= 3 ? " wb-race-card-deferred" : "";
     return `<article class="wb-race-card${deferClass}" data-race-card="${race.no}">
       <div class="wb-race-card-head">
@@ -801,6 +844,7 @@
             <span>${esc(raceClass(race))}</span>
             <span>${esc(raceDistance(race) || "—")} 米</span>
             <span>${esc(surfaceName(race))}${courseName(state.meeting, race) ? ` ${esc(courseName(state.meeting, race))}` : ""}</span>
+            ${v10DivEntry ? `<span class="wb-shadow-badge">V10.0 首選 #${v10Top1} ${esc(runnerName(v10DivEntry))}${v10DivProb ? ` ${formatPercent(v10DivProb.pWin)}` : ""}</span>` : ""}
           </div>
         </div>
       </div>
@@ -822,9 +866,11 @@
   function renderPick(race, entry, index) {
     const no = runnerNumber(entry);
     const v9 = v9For(race.no, no);
+    const v10 = v10For(race.no, no);
     const mkt = marketWinFor(race.no, no);
     const metaBadges = [];
     if (v9) metaBadges.push(`V9 ${formatPercent(v9.pWin)}`);
+    if (v10) metaBadges.push(`V10 ${formatPercent(v10.pWin)}`);
     if (mkt) metaBadges.push(`${mkt.odds.toFixed(1)}倍`);
     return `<button class="wb-pick" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}" aria-label="查看 ${runnerName(entry)}">
       <span class="wb-pick-rank" aria-hidden="true">${index + 1}</span>
@@ -912,6 +958,7 @@
             <span>${esc(runnerValue(entry, "weight") ?? "—")} 磅</span>
             <span>配備 ${esc(gearLabel(entry).text)}${gearLabel(entry).official ? " · 官方" : ""}</span>
             ${state.officialGear ? `<span>V9 獨贏率 ${esc(pairedWinLabel(entry))}</span>` : ""}
+            ${v10For(race.no, no) ? `<span>V10.0 影子 ${esc(formatPercent(v10For(race.no, no).pWin))}</span>` : ""}
             ${metric ? `<span>${esc(metric)}</span>` : ""}
           </div>
         </div>
@@ -933,8 +980,10 @@
         const info = modelForRunner(race, entry);
         const checked = state.compare.includes(no);
         const v9 = v9For(race.no, no);
+        const v10 = v10For(race.no, no);
         const mkt = marketWinFor(race.no, no);
-        const v9Cell = state.officialGear ? pairedWinLabel(entry) : (v9 ? formatPercent(v9.pWin) : "—");
+        const v9Base = state.officialGear ? pairedWinLabel(entry) : (v9 ? formatPercent(v9.pWin) : "—");
+        const v9Cell = v10 ? `${v9Base} · V10 ${formatPercent(v10.pWin)}` : v9Base;
         const oddsCell = mkt ? `${mkt.odds.toFixed(1)} (${formatPercent(mkt.implied)})` : "—";
         return `<tr>
           <th scope="row"><div class="wb-table-horse">${silkMarkup(entry, race.no, "table")}<button class="wb-table-link" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}">${no} 號 · ${esc(runnerName(entry))}</button></div></th>
@@ -959,9 +1008,10 @@
         .map((entry) => {
           const no = runnerNumber(entry);
           const v9 = v9For(race.no, no);
+          const v10 = v10For(race.no, no);
           const mkt = marketWinFor(race.no, no);
           const edge = v9 && mkt && finite(mkt.implied) ? v9.pWin - mkt.implied : null;
-          return { entry, no, v9, mkt, edge };
+          return { entry, no, v9, v10, mkt, edge };
         })
         .sort((a, b) => (b.v9?.pWin ?? -1) - (a.v9?.pWin ?? -1) || a.no - b.no)
         .slice(0, 4);
@@ -979,11 +1029,12 @@
           </div>
         </div>
         <div class="wb-market-rows">
-          ${rows.map(({ entry, no, v9, mkt, edge }) => {
+          ${rows.map(({ entry, no, v9, v10, mkt, edge }) => {
             const edgeTxt = finite(edge) ? `${edge >= 0 ? "+" : ""}${(edge * 100).toFixed(1)}%` : "—";
+            const v10Txt = v10 ? ` · V10 ${formatPercent(v10.pWin)}` : "";
             return `<button class="wb-market-row" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}">
               <span><strong>${no} 號 ${esc(runnerName(entry))}</strong></span>
-              <span>V9 ${v9 ? formatPercent(v9.pWin) : "—"} · ${mkt ? `${mkt.odds.toFixed(1)}倍` : "未開盤"} · <b class="${finite(edge) && edge > 0.02 ? "wb-edge-pos" : ""}">${esc(edgeTxt)}</b></span>
+              <span>V9 ${v9 ? formatPercent(v9.pWin) : "—"}${esc(v10Txt)} · ${mkt ? `${mkt.odds.toFixed(1)}倍` : "未開盤"} · <b class="${finite(edge) && edge > 0.02 ? "wb-edge-pos" : ""}">${esc(edgeTxt)}</b></span>
             </button>`;
           }).join("")}
         </div>
@@ -1715,6 +1766,7 @@
     liveAdjustFor,
     renderMarketView,
     v9For,
+    v10For,
     marketWinFor,
     getImported,
     saveImported,

@@ -2398,3 +2398,14 @@ html {
   font-size: 12px;
   color: var(--wb-ink-soft);
 }
+
+.wb-shadow-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--wb-emerald, #0f6e52) 12%, transparent);
+  color: var(--wb-emerald, #0f6e52);
+  font-size: 11px;
+  font-weight: 700;
+}
