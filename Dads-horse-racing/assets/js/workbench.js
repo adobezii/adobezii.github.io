@@ -26,6 +26,8 @@
     v9: null,
     v10Shadow: null,
     liveAdjust: null,
+    oddsFlow: null,
+    postrace: null,
     context: null,
     raceMode: "cards",
     sort: "model",
@@ -178,6 +180,125 @@
     };
   }
 
+  function oddsFlowFor(raceNo, horseNo) {
+    const r = state.oddsFlow?.races?.[String(raceNo)];
+    const item = r?.runners?.[String(horseNo)];
+    if (!item || !finite(item.openOdds) || !finite(item.latestOdds)) return null;
+    const isSteam = (finite(item.deltaImplied) && item.deltaImplied >= 0.035) || (finite(item.dropPct) && item.dropPct >= 0.20);
+    const isDrift = !isSteam && finite(item.deltaImplied) && item.deltaImplied <= -0.04 && finite(item.dropPct) && item.dropPct <= -0.20;
+    const pct = finite(item.dropPct) ? Math.round(Math.abs(item.dropPct) * 100) : 0;
+    const badgeText = isSteam
+      ? `落飛 ${item.openOdds.toFixed(1)}→${item.latestOdds.toFixed(1)} (⬇${pct}%)`
+      : (isDrift ? `走冷 ${item.openOdds.toFixed(1)}→${item.latestOdds.toFixed(1)}` : "");
+    return {
+      ...item,
+      signal: isSteam ? "steam" : (isDrift ? "drift" : null),
+      badgeText,
+    };
+  }
+
+  function postraceForRace(raceNo) {
+    const races = state.postrace?.races;
+    if (!Array.isArray(races)) return null;
+    const r = races.find((x) => Number(x.raceNo) === Number(raceNo));
+    if (!r || r.resultSnapshot?.status !== "final") return null;
+    const placings = r.resultSnapshot.placings || [];
+    const posByNo = new Map(placings.map((p) => [Number(p.horseNo), Number(p.position)]));
+    const top3 = placings.filter((p) => Number(p.position) >= 1 && Number(p.position) <= 3).sort((a, b) => a.position - b.position).map((p) => Number(p.horseNo));
+    const winners = placings.filter((p) => Number(p.position) === 1).map((p) => Number(p.horseNo));
+    const divs = { WIN: {}, PLA: {}, QIN: {}, QPL: {} };
+    for (const d of (r.dividendRows || [])) {
+      if (d.status !== "paid" || !d.baseStakeCents || !d.dividendCents) continue;
+      if (divs[d.pool]) {
+        divs[d.pool][String(d.combination).replace(/\s+/g, "")] = d.dividendCents / d.baseStakeCents;
+      }
+    }
+    return { raceNo: Number(raceNo), posByNo, top3, winners, divs };
+  }
+
+  function computeQuinellaSynergy(raceNo, { topK = 3 } = {}) {
+    const race = raceByNo(raceNo);
+    if (!race) return [];
+    const probSrc = state.v10Shadow || state.v9;
+    const pr = probSrc?.races?.find((r) => Number(r.raceNo) === Number(raceNo));
+    const qinObj = pr?.quinellaPairs || null;
+    if (!qinObj || typeof qinObj !== "object") return [];
+    const v991Race = window.V991_PROSPECTIVE_REGISTRY?.[state.date]?.races?.find((r) => Number(r.raceNo) === Number(raceNo));
+    const v991Picks = new Set((v991Race?.pick || []).map(Number));
+    const flowQin = state.oddsFlow?.races?.[String(raceNo)]?.quinellaQuotes || {};
+    const post = postraceForRace(raceNo);
+
+    const pairs = [];
+    for (const [key, pVal] of Object.entries(qinObj)) {
+      const pQin = Number(pVal);
+      if (!Number.isFinite(pQin) || pQin <= 0) continue;
+      const parts = key.split(/[-,]/).map(Number).filter(Number.isInteger);
+      if (parts.length !== 2) continue;
+      const [a, b] = parts[0] < parts[1] ? parts : [parts[1], parts[0]];
+      const resonant = v991Picks.has(a) && v991Picks.has(b);
+      const score = pQin * (resonant ? 1.25 : 1.0);
+      const qinOdds = flowQin[`${a}-${b}`] ?? flowQin[`${b}-${a}`] ?? null;
+      const comb = `${a},${b}`;
+      const combRev = `${b},${a}`;
+      const winQinDiv = post ? (post.divs.QIN[comb] ?? post.divs.QIN[combRev] ?? null) : null;
+      const winQplDiv = post ? (post.divs.QPL[comb] ?? post.divs.QPL[combRev] ?? null) : null;
+      pairs.push({
+        pair: [a, b],
+        names: [runnerName(runnerByNo(race, a)) || `#${a}`, runnerName(runnerByNo(race, b)) || `#${b}`],
+        pQuinella: pQin,
+        resonant,
+        qinOdds,
+        hitQin: winQinDiv,
+        hitQpl: winQplDiv,
+        score,
+      });
+    }
+    pairs.sort((a, b) => b.score - a.score);
+    return pairs.slice(0, topK);
+  }
+
+  function renderPostraceScorecard() {
+    if (!state.postrace?.races?.length || !state.meeting?.races?.length) return "";
+    let finished = 0;
+    let v9Top1 = 0, v9Top3 = 0, v10Top1 = 0, v10Top3 = 0, v991Top3 = 0, v991Qin = 0, v991Trio = 0;
+    for (const race of state.meeting.races) {
+      const post = postraceForRace(race.no);
+      if (!post || !post.winners.length) continue;
+      finished += 1;
+      const wSet = new Set(post.winners);
+      const t3Set = new Set(post.top3);
+      const rankOf = (reg) => {
+        const rr = reg?.races?.find((x) => Number(x.raceNo) === Number(race.no));
+        if (!rr?.probabilities) return [];
+        return Object.entries(rr.probabilities).sort((a, b) => (b[1]?.pWin ?? 0) - (a[1]?.pWin ?? 0)).map(([k]) => Number(k));
+      };
+      const r9 = rankOf(state.v9);
+      if (r9.length && wSet.has(r9[0])) v9Top1 += 1;
+      if (r9.slice(0, 3).some((h) => wSet.has(h))) v9Top3 += 1;
+      const r10 = rankOf(state.v10Shadow);
+      if (r10.length && wSet.has(r10[0])) v10Top1 += 1;
+      if (r10.slice(0, 3).some((h) => wSet.has(h))) v10Top3 += 1;
+      const r991 = window.V991_PROSPECTIVE_REGISTRY?.[state.date]?.races?.find((x) => Number(x.raceNo) === Number(race.no))?.pick || [];
+      if (r991.length) {
+        const p991 = r991.map(Number);
+        if (p991.some((h) => wSet.has(h))) v991Top3 += 1;
+        if (post.top3.length >= 2 && p991.includes(post.top3[0]) && p991.includes(post.top3[1])) v991Qin += 1;
+        if (post.top3.length >= 3 && post.top3.every((h) => p991.includes(h))) v991Trio += 1;
+      }
+    }
+    if (!finished) return "";
+    const parts = [`V9 頭馬 ${v9Top1}/${finished} · 入三 ${v9Top3}/${finished}`];
+    if (state.v10Shadow) parts.push(`V10.0 頭馬 ${v10Top1}/${finished} · 入三 ${v10Top3}/${finished}`);
+    if (window.V991_PROSPECTIVE_REGISTRY?.[state.date]) parts.push(`V9.9.1 入三 ${v991Top3}/${finished} · 連贏 ${v991Qin} · 全中三甲 ${v991Trio}`);
+    return `
+      <section class="wb-scorecard-banner" aria-label="本日實戰對帳單">
+        <div class="wb-scorecard-head">
+          <strong>本日賽果對帳單（已完賽 ${finished}/${state.meeting.races.length} 場）</strong>
+          <span>${esc(parts.join(" ｜ "))}</span>
+        </div>
+      </section>`;
+  }
+
   function computeFocusRunners({ minEdge = 0.05, maxItems = 5 } = {}) {
     const races = state.meeting?.races;
     if (!Array.isArray(races) || !races.length) return [];
@@ -196,6 +317,8 @@
         const v9Top1 = top1HorseNoFromRegistry(state.v9, race.no);
         const v10Top1 = top1HorseNoFromRegistry(state.v10Shadow, race.no);
         const isV10DivergentPick = Boolean(v10 && v9Top1 != null && v10Top1 === no && v10Top1 !== v9Top1);
+        const flow = oddsFlowFor(race.no, no);
+        const post = postraceForRace(race.no);
         const gearObj = officialGearFor(entry);
         const newGear = Boolean(gearObj?.gear && /(?:^|\/)(?:B|BL|BO|CP|E|H|P|PC|SR|TT|V|XB)1(?:\b|\/|$)/.test(gearObj.gear));
         const bwAlert = live?.bodyWeightAlert || null;
@@ -205,6 +328,11 @@
         if (finite(edge) && edge >= minEdge) {
           reasons.push(`V9 優勢 +${(edge * 100).toFixed(1)}%`);
           score += 100 + edge * 100;
+          if (flow?.signal === "drift") score -= 25;
+        }
+        if (flow?.signal === "steam" && finite(effWin) && effWin >= 0.06) {
+          reasons.push(flow.badgeText);
+          score += 65 + (flow.deltaImplied || 0) * 120;
         }
         if (isV10DivergentPick) {
           reasons.push(`V10.0 首選 ${formatPercent(v10.pWin)}`);
@@ -221,15 +349,27 @@
         }
         if (!reasons.length) continue;
 
+        let resultTag = "";
+        if (post) {
+          const pos = post.posByNo.get(no);
+          if (pos === 1) {
+            const pay = post.divs.WIN[String(no)];
+            resultTag = pay ? `✓ 頭馬 ${pay.toFixed(1)}倍` : "✓ 頭馬";
+          } else if (pos === 2 || pos === 3) {
+            resultTag = `第${pos}名`;
+          }
+        }
+
         candidates.push({
           raceNo: race.no,
           horseNo: no,
           name: runnerName(entry),
           jockey: runnerValue(entry, "jockey") || "",
           pWin: effWin,
-          odds: mkt?.odds ?? null,
+          odds: mkt?.odds ?? flow?.latestOdds ?? null,
           edge,
           reasons,
+          resultTag,
           score,
         });
       }
@@ -250,7 +390,7 @@
         <div class="wb-focus-items">
           ${items.map((item) => `
             <button class="wb-focus-chip" type="button" data-wb-action="open-runner" data-race="${item.raceNo}" data-no="${item.horseNo}">
-              <span class="wb-focus-race">R${item.raceNo} · ${item.horseNo}號</span>
+              <span class="wb-focus-race">R${item.raceNo} · ${item.horseNo}號${item.resultTag ? ` · <b>${esc(item.resultTag)}</b>` : ""}</span>
               <strong>${esc(item.name)}</strong>
               <span class="wb-focus-reason">${esc(item.reasons.join(" · "))}${item.odds ? ` · ${item.odds.toFixed(1)}倍` : ""}</span>
             </button>`).join("")}
@@ -682,9 +822,12 @@
     if (manifest.hasV8Prospective) {
       await optionalScript(`assets/data/live-adjust-${date}.js`);
     }
+    delete window.ODDS_FLOW_REGISTRY?.[date];
     if (manifest.hasContext) {
+      await optionalScript(`assets/data/odds-flow-${date}.js`);
       await optionalScript(`assets/data/context-${date}.js`);
     }
+    await optionalScript(`assets/data/postrace-${date}.js`);
     state.date = date;
     state.meeting = meeting;
     state.racebook = window.RACEBOOK_REGISTRY?.[date] || null;
@@ -692,6 +835,8 @@
     state.v9 = window.V8_PROSPECTIVE_REGISTRY?.[date] || null;
     state.v10Shadow = window.V10_SHADOW_REGISTRY?.[date] || null;
     state.liveAdjust = window.LIVE_ADJUST_REGISTRY?.[date] || null;
+    state.oddsFlow = window.ODDS_FLOW_REGISTRY?.[date] || null;
+    state.postrace = window.POSTRACE_DATA?.date === date ? window.POSTRACE_DATA : null;
     state.context = window.MARKET_CONTEXT?.meetingId === meeting.source?.meetingId ? window.MARKET_CONTEXT : null;
     state.sourceKind = "packaged";
     const route = routeFromHash();
@@ -805,6 +950,7 @@
         <span class="wb-model-pill">${esc(modelText)}</span>
       </div>
       ${renderConfirmationPanel()}
+      ${renderPostraceScorecard()}
       ${renderFocusStrip()}
       ${hasSilks ? "" : `<div class="wb-notice wb-notice-gold"><span aria-hidden="true">ⓘ</span><span><strong>尚未包含綵衣及分段往績。</strong> 可按「取得／匯入馬簿」加入此賽日的 PDF；現有模型三駒保持不變。</span></div>`}
       <section class="wb-race-grid" aria-label="${esc(date)} 全日賽事">
@@ -833,6 +979,32 @@
     const v10Top1 = top1HorseNoFromRegistry(state.v10Shadow, race.no);
     const v10DivEntry = (v9Top1 != null && v10Top1 != null && v10Top1 !== v9Top1) ? runnerByNo(race, v10Top1) : null;
     const v10DivProb = v10DivEntry ? v10For(race.no, v10Top1) : null;
+    const post = postraceForRace(race.no);
+    const qinPairs = computeQuinellaSynergy(race.no, { topK: 3 });
+    const qinBoxHtml = qinPairs.length ? `
+      <div class="wb-qin-synergy">
+        <strong>連贏／位置Q 共振焦點（${state.v10Shadow ? "V10.0" : "V9"} × V9.9.1）</strong>
+        <div class="wb-qin-list">${qinPairs.map((q) => {
+          const hitTag = q.hitQin ? ` · ✓連贏 $${(q.hitQin * 10).toFixed(0)}` : (q.hitQpl ? ` · ✓位置Q $${(q.hitQpl * 10).toFixed(0)}` : "");
+          return `<span class="wb-qin-pill${q.resonant ? " is-resonant" : ""}${q.hitQin || q.hitQpl ? " is-hit" : ""}">#${q.pair[0]}-${q.pair[1]} ${esc(formatPercent(q.pQuinella))}${q.qinOdds ? ` (${q.qinOdds.toFixed(1)}倍)` : ""}${q.resonant ? " ★共振" : ""}${esc(hitTag)}</span>`;
+        }).join("")}</div>
+      </div>` : "";
+    let postStripHtml = "";
+    if (post && post.top3.length) {
+      const medals = ["🥇", "🥈", "🥉"];
+      const top3Txt = post.top3.map((h, i) => {
+        const e = runnerByNo(race, h);
+        const wDiv = i === 0 && post.divs.WIN[String(h)] ? ` $${(post.divs.WIN[String(h)] * 10).toFixed(1)}` : "";
+        return `${medals[i] || ""}#${h} ${runnerName(e)}${wDiv}`;
+      }).join(" · ");
+      const hitBadges = [];
+      if (v9Top1 != null && post.winners.includes(v9Top1)) hitBadges.push("V9中頭馬");
+      if (v10Top1 != null && post.winners.includes(v10Top1)) hitBadges.push("V10中頭馬");
+      const pickNos = picks.map((e) => runnerNumber(e));
+      if (post.top3.length >= 3 && post.top3.every((h) => pickNos.includes(h))) hitBadges.push("V9.9.1全中三甲");
+      else if (post.top3.length >= 2 && pickNos.includes(post.top3[0]) && pickNos.includes(post.top3[1])) hitBadges.push("V9.9.1中連贏");
+      postStripHtml = `<div class="wb-postrace-strip"><span>${esc(top3Txt)}</span>${hitBadges.length ? `<b class="wb-hit-badge">${esc(hitBadges.join(" · "))}</b>` : ""}</div>`;
+    }
     const deferClass = cardIndex >= 3 ? " wb-race-card-deferred" : "";
     return `<article class="wb-race-card${deferClass}" data-race-card="${race.no}">
       <div class="wb-race-card-head">
@@ -851,9 +1023,11 @@
       <div class="wb-picks">
         ${picks.map((entry, index) => renderPick(race, entry, index)).join("")}
       </div>
+      ${postStripHtml}
       <details class="wb-card-details">
-        <summary>展開分數及模型說明</summary>
+        <summary>展開分數、連贏共振及模型說明</summary>
         <div class="wb-detail-picks">${detailRows}</div>
+        ${qinBoxHtml}
         <p class="wb-panel-note">${esc(model.caveat)}</p>
       </details>
       <div class="wb-card-footer">
@@ -868,10 +1042,13 @@
     const v9 = v9For(race.no, no);
     const v10 = v10For(race.no, no);
     const mkt = marketWinFor(race.no, no);
+    const flow = oddsFlowFor(race.no, no);
     const metaBadges = [];
     if (v9) metaBadges.push(`V9 ${formatPercent(v9.pWin)}`);
     if (v10) metaBadges.push(`V10 ${formatPercent(v10.pWin)}`);
     if (mkt) metaBadges.push(`${mkt.odds.toFixed(1)}倍`);
+    if (flow?.signal === "steam") metaBadges.push(`⬇${Math.round(Math.abs(flow.dropPct || 0) * 100)}%`);
+    else if (flow?.signal === "drift") metaBadges.push("走冷");
     return `<button class="wb-pick" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}" aria-label="查看 ${runnerName(entry)}">
       <span class="wb-pick-rank" aria-hidden="true">${index + 1}</span>
       <span class="wb-silk-stage">${silkMarkup(entry, race.no, "pick")}</span>
@@ -1032,8 +1209,12 @@
           ${rows.map(({ entry, no, v9, v10, mkt, edge }) => {
             const edgeTxt = finite(edge) ? `${edge >= 0 ? "+" : ""}${(edge * 100).toFixed(1)}%` : "—";
             const v10Txt = v10 ? ` · V10 ${formatPercent(v10.pWin)}` : "";
+            const flow = oddsFlowFor(race.no, no);
+            const flowTag = flow?.signal === "steam"
+              ? ` <b class="wb-steam-tag">${esc(flow.badgeText)}</b>`
+              : (flow?.signal === "drift" ? ` <b class="wb-drift-tag">${esc(flow.badgeText)}</b>` : "");
             return `<button class="wb-market-row" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}">
-              <span><strong>${no} 號 ${esc(runnerName(entry))}</strong></span>
+              <span><strong>${no} 號 ${esc(runnerName(entry))}</strong>${flowTag}</span>
               <span>V9 ${v9 ? formatPercent(v9.pWin) : "—"}${esc(v10Txt)} · ${mkt ? `${mkt.odds.toFixed(1)}倍` : "未開盤"} · <b class="${finite(edge) && edge > 0.02 ? "wb-edge-pos" : ""}">${esc(edgeTxt)}</b></span>
             </button>`;
           }).join("")}
@@ -1761,8 +1942,12 @@
     gearLabel,
     renderRunnerTable,
     renderConfirmationPanel,
+    renderPostraceScorecard,
     renderFocusStrip,
     computeFocusRunners,
+    computeQuinellaSynergy,
+    postraceForRace,
+    oddsFlowFor,
     liveAdjustFor,
     renderMarketView,
     v9For,

@@ -2409,3 +2409,101 @@ html {
   font-size: 11px;
   font-weight: 700;
 }
+
+.wb-scorecard-banner {
+  margin: 0 0 14px;
+  padding: 11px 16px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, #137333 25%, var(--wb-line));
+  background: color-mix(in srgb, #137333 7%, var(--wb-surface));
+}
+
+.wb-scorecard-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px 14px;
+  font-size: 13px;
+}
+
+.wb-postrace-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 10px 17px 0;
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--wb-gold-soft) 38%, var(--wb-surface-soft));
+  font-size: 12.5px;
+  color: var(--wb-ink);
+}
+
+.wb-hit-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #137333 14%, transparent);
+  color: #137333;
+  font-size: 11px;
+}
+
+.wb-qin-synergy {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--wb-line);
+}
+
+.wb-qin-synergy strong {
+  display: block;
+  font-size: 12px;
+  color: var(--wb-ink-soft);
+  margin-bottom: 6px;
+}
+
+.wb-qin-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-qin-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--wb-line);
+  background: var(--wb-surface);
+  font-size: 11.5px;
+  color: var(--wb-ink);
+}
+
+.wb-qin-pill.is-resonant {
+  border-color: color-mix(in srgb, var(--wb-gold-deep) 45%, var(--wb-line));
+  background: color-mix(in srgb, var(--wb-gold-soft) 35%, var(--wb-surface));
+}
+
+.wb-qin-pill.is-hit {
+  border-color: #137333;
+  color: #137333;
+  font-weight: 700;
+}
+
+.wb-steam-tag {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #137333 14%, transparent);
+  color: #137333;
+  font-size: 11px;
+}
+
+.wb-drift-tag {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #b45309 14%, transparent);
+  color: #b45309;
+  font-size: 11px;
+}
