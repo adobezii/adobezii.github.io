@@ -95,6 +95,23 @@ window.MEETINGS_MANIFEST = {
       "hasV8Prospective": true,
       "hasV991Prospective": true,
       "hasOfficialGear": true
+    },
+    {
+      "date": "2026-12-23",
+      "meetingId": "2026-12-23-HV",
+      "venue": "HV",
+      "venueName": "跑馬地",
+      "raceCount": 9,
+      "firstRaceEventAt": "2026-12-23T18:40:00+08:00",
+      "serviceEnabled": false,
+      "importEnabled": true,
+      "hasPostrace": false,
+      "hasContext": false,
+      "hasSheet": false,
+      "hasV7Prospective": false,
+      "hasV8Prospective": true,
+      "hasV991Prospective": true,
+      "hasOfficialGear": true
     }
   ]
 };

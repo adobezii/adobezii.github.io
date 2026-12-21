@@ -151,6 +151,13 @@
     return entry && finite(entry.pWin) ? entry : null;
   }
 
+  function v10Label() {
+    const raw = String(state.v10Shadow?.modelShort || "").trim();
+    if (/^V10\.1\b/i.test(raw)) return "V10.1";
+    if (/^V10\.0\b/i.test(raw)) return "V10.0";
+    return raw ? raw.replace(/-full$/i, "") : "V10.0";
+  }
+
   function top1HorseNoFromRegistry(registryObj, raceNo) {
     const races = registryObj?.races;
     if (!Array.isArray(races)) return null;
@@ -288,7 +295,7 @@
     }
     if (!finished) return "";
     const parts = [`V9 頭馬 ${v9Top1}/${finished} · 入三 ${v9Top3}/${finished}`];
-    if (state.v10Shadow) parts.push(`V10.0 頭馬 ${v10Top1}/${finished} · 入三 ${v10Top3}/${finished}`);
+    if (state.v10Shadow) parts.push(`${v10Label()} 頭馬 ${v10Top1}/${finished} · 入三 ${v10Top3}/${finished}`);
     if (window.V991_PROSPECTIVE_REGISTRY?.[state.date]) parts.push(`V9.9.1 入三 ${v991Top3}/${finished} · 連贏 ${v991Qin} · 全中三甲 ${v991Trio}`);
     return `
       <section class="wb-scorecard-banner" aria-label="本日實戰對帳單">
@@ -335,7 +342,7 @@
           score += 65 + (flow.deltaImplied || 0) * 120;
         }
         if (isV10DivergentPick) {
-          reasons.push(`V10.0 首選 ${formatPercent(v10.pWin)}`);
+          reasons.push(`${v10Label()} 首選 ${formatPercent(v10.pWin)}`);
           score += 55 + v10.pWin * 60;
         }
         if (newGear && finite(effWin) && effWin >= 0.08) {
@@ -983,7 +990,7 @@
     const qinPairs = computeQuinellaSynergy(race.no, { topK: 3 });
     const qinBoxHtml = qinPairs.length ? `
       <div class="wb-qin-synergy">
-        <strong>連贏／位置Q 共振焦點（${state.v10Shadow ? "V10.0" : "V9"} × V9.9.1）</strong>
+        <strong>連贏／位置Q 共振焦點（${state.v10Shadow ? v10Label() : "V9"} × V9.9.1）</strong>
         <div class="wb-qin-list">${qinPairs.map((q) => {
           const hitTag = q.hitQin ? ` · ✓連贏 $${(q.hitQin * 10).toFixed(0)}` : (q.hitQpl ? ` · ✓位置Q $${(q.hitQpl * 10).toFixed(0)}` : "");
           return `<span class="wb-qin-pill${q.resonant ? " is-resonant" : ""}${q.hitQin || q.hitQpl ? " is-hit" : ""}">#${q.pair[0]}-${q.pair[1]} ${esc(formatPercent(q.pQuinella))}${q.qinOdds ? ` (${q.qinOdds.toFixed(1)}倍)` : ""}${q.resonant ? " ★共振" : ""}${esc(hitTag)}</span>`;
@@ -1016,7 +1023,7 @@
             <span>${esc(raceClass(race))}</span>
             <span>${esc(raceDistance(race) || "—")} 米</span>
             <span>${esc(surfaceName(race))}${courseName(state.meeting, race) ? ` ${esc(courseName(state.meeting, race))}` : ""}</span>
-            ${v10DivEntry ? `<span class="wb-shadow-badge">V10.0 首選 #${v10Top1} ${esc(runnerName(v10DivEntry))}${v10DivProb ? ` ${formatPercent(v10DivProb.pWin)}` : ""}</span>` : ""}
+            ${v10DivEntry ? `<span class="wb-shadow-badge">${esc(v10Label())} 首選 #${v10Top1} ${esc(runnerName(v10DivEntry))}${v10DivProb ? ` ${formatPercent(v10DivProb.pWin)}` : ""}</span>` : ""}
           </div>
         </div>
       </div>
@@ -1135,7 +1142,7 @@
             <span>${esc(runnerValue(entry, "weight") ?? "—")} 磅</span>
             <span>配備 ${esc(gearLabel(entry).text)}${gearLabel(entry).official ? " · 官方" : ""}</span>
             ${state.officialGear ? `<span>V9 獨贏率 ${esc(pairedWinLabel(entry))}</span>` : ""}
-            ${v10For(race.no, no) ? `<span>V10.0 影子 ${esc(formatPercent(v10For(race.no, no).pWin))}</span>` : ""}
+            ${v10For(race.no, no) ? `<span>${esc(v10Label())} 影子 ${esc(formatPercent(v10For(race.no, no).pWin))}</span>` : ""}
             ${metric ? `<span>${esc(metric)}</span>` : ""}
           </div>
         </div>
