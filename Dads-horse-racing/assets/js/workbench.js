@@ -34,6 +34,7 @@
     picksOnly: false,
     tab: "profile",
     lastError: null,
+    advice: { budget: 500, mode: "tiered", poolFilter: "ALL", disabledIds: {}, loadedDate: null },
   };
 
   const main = document.getElementById("workbench-main");
@@ -383,6 +384,153 @@
     }
     candidates.sort((a, b) => b.score - a.score || a.raceNo - b.raceNo || a.horseNo - b.horseNo);
     return candidates.slice(0, maxItems);
+  }
+
+  function adviceStorageKey(date) {
+    return `guayan_advice_v1_${date || state.date || "default"}`;
+  }
+
+  function ensureAdvicePrefsLoaded() {
+    const date = state.date;
+    if (!date || state.advice.loadedDate === date) return;
+    state.advice.loadedDate = date;
+    state.advice.disabledIds = {};
+    try {
+      const raw = window.localStorage?.getItem(adviceStorageKey(date));
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Number.isFinite(Number(parsed.budget)) && Number(parsed.budget) >= 50) {
+        state.advice.budget = Math.min(50000, Math.floor(Number(parsed.budget)));
+      }
+      if (["flat", "tiered", "capped"].includes(parsed.mode)) state.advice.mode = parsed.mode;
+      if (["ALL", "WIN", "PLA", "QIN", "QPL"].includes(parsed.poolFilter)) state.advice.poolFilter = parsed.poolFilter;
+      if (parsed.disabledIds && typeof parsed.disabledIds === "object") state.advice.disabledIds = parsed.disabledIds;
+    } catch (_) {}
+  }
+
+  function saveAdvicePrefs() {
+    try {
+      window.localStorage?.setItem(adviceStorageKey(state.date), JSON.stringify({
+        budget: state.advice.budget,
+        mode: state.advice.mode,
+        poolFilter: state.advice.poolFilter,
+        disabledIds: state.advice.disabledIds,
+      }));
+    } catch (_) {}
+  }
+
+  function computeBettingAdvice() {
+    const engine = window.GuayanBettingAdvice;
+    if (!engine || !state.meeting?.races?.length) return null;
+    ensureAdvicePrefsLoaded();
+    const rawPlan = engine.buildMeetingAdvicePlan({
+      date: state.date,
+      meeting: state.meeting,
+      v9: state.v9,
+      v10Shadow: state.v10Shadow,
+      v991: window.V991_PROSPECTIVE_REGISTRY?.[state.date] || null,
+      context: state.context,
+      liveAdjust: state.liveAdjust,
+      oddsFlow: state.oddsFlow,
+    });
+    const allocated = engine.allocateStakes(rawPlan, {
+      totalBudget: state.advice.budget,
+      mode: state.advice.mode,
+      disabledIds: state.advice.disabledIds,
+    });
+    return engine.settleAdvicePlan(allocated, state.postrace);
+  }
+
+  function renderBettingAdvicePanel(existingPlan = null) {
+    const plan = existingPlan || computeBettingAdvice();
+    if (!plan) return "";
+    const filter = state.advice.poolFilter || "ALL";
+    const visibleItems = filter === "ALL" ? plan.items : plan.items.filter((it) => it.pool === filter);
+    const modeDefs = [
+      ["flat", "平注 1u"],
+      ["tiered", "信心分級 1u–2u"],
+      ["capped", "保守比例封頂"],
+    ];
+    const poolDefs = [
+      ["ALL", `全部 (${plan.items.length})`],
+      ["WIN", `獨贏 (${plan.items.filter((i) => i.pool === "WIN").length})`],
+      ["PLA", `位置 (${plan.items.filter((i) => i.pool === "PLA").length})`],
+      ["QIN", `連贏 (${plan.items.filter((i) => i.pool === "QIN").length})`],
+      ["QPL", `位置Q (${plan.items.filter((i) => i.pool === "QPL").length})`],
+    ];
+    const ss = plan.settlementSummary;
+    const hasSettled = ss && ss.settledCount > 0;
+    const skipRaces = plan.raceSummaries.filter((r) => r.status === "skip").map((r) => `R${String(r.raceNo).padStart(2, "0")}`);
+
+    const rowsHtml = visibleItems.length ? visibleItems.map((it) => {
+      const oddsTxt = finite(it.odds) ? `${it.odds.toFixed(2)}倍` : (it.pendingOddsVerify ? "待開盤" : "—");
+      const edgeTxt = (it.pool === "WIN" || it.pool === "PLA") && finite(it.edge)
+        ? `+${(it.edge * 100).toFixed(1)}%`
+        : (it.resonant ? "★共振" : "—");
+      const st = it.settlement || { status: "pending" };
+      let settleCell = '<span class="wb-advice-st is-pending">待賽</span>';
+      if (!it.enabled) settleCell = '<span class="wb-advice-st is-off">未選</span>';
+      else if (st.status === "won") settleCell = `<span class="wb-advice-st is-won">命中 +$${st.profitHkd.toFixed(1)}</span>`;
+      else if (st.status === "lost") settleCell = `<span class="wb-advice-st is-lost">未中 -$${it.stakeHkd}</span>`;
+      else if (st.status === "refund") settleCell = `<span class="wb-advice-st is-pending">退賽退款</span>`;
+      const flowChip = it.flowSignal === "steam"
+        ? '<span class="wb-flow-chip is-steam">🔥熱捧</span>'
+        : (it.flowSignal === "drift" ? '<span class="wb-flow-chip is-drift">❄走冷</span>' : "");
+      return `<tr class="${it.enabled ? "" : "is-disabled"}">
+        <td><input type="checkbox" data-wb-advice-toggle="${esc(it.id)}" ${it.enabled ? "checked" : ""} aria-label="勾選 ${esc(it.selectionText)}"></td>
+        <td><strong>R${String(it.raceNo).padStart(2, "0")}</strong></td>
+        <td><span class="wb-advice-pool is-${it.pool.toLowerCase()}">${esc(it.poolLabel)}</span></td>
+        <td><strong>${esc(it.selectionText)}</strong> ${flowChip}<div class="wb-advice-reasons">${esc(it.reasons.join(" · "))}</div></td>
+        <td class="wb-num">${(it.pModel * 100).toFixed(1)}%</td>
+        <td class="wb-num">${esc(oddsTxt)}</td>
+        <td class="wb-num"><strong>${esc(edgeTxt)}</strong></td>
+        <td class="wb-num"><strong>${it.enabled ? `$${it.stakeHkd}` : "$0"}</strong>${it.raceCapped ? '<small class="wb-cap-note">限20%</small>' : ""}</td>
+        <td>${settleCell}</td>
+      </tr>`;
+    }).join("") : `<tr><td colspan="9" class="wb-advice-empty">目前篩選條件下無達標注項（嚴守風控：寧缺勿濫，建議觀望）。</td></tr>`;
+
+    return `
+      <section class="wb-advice-panel" aria-label="全日投注建議總表">
+        <div class="wb-advice-head">
+          <div>
+            <strong>全日投注建議（雙核共識＋Chapman 風控）</strong>
+            <p class="wb-advice-sub">獨贏／位置採 V9 × V10 雙核交集（勝率 ≥8%、賠率 ≤25x、去水優勢 ≥+5%）；連贏／位置Q 採 V10 × V9.9.1 共振優先；無達標場次自動觀望。</p>
+          </div>
+          <div class="wb-advice-actions">
+            <button type="button" class="wb-button wb-button-primary" data-wb-action="advice-copy">一鍵複製注單</button>
+            <button type="button" class="wb-button" data-wb-action="advice-reset">重設勾選</button>
+          </div>
+        </div>
+        <div class="wb-advice-controls">
+          <label class="wb-advice-budget-field">
+            <span>全日總預算 (HK$)</span>
+            <input type="number" id="wb-advice-budget" min="50" max="50000" step="50" value="${plan.budget}">
+          </label>
+          <div class="wb-advice-pills" role="group" aria-label="注碼分配模式">
+            ${modeDefs.map(([m, label]) => `<button type="button" class="wb-chip${plan.mode === m ? " is-active" : ""}" data-wb-action="advice-mode" data-mode="${m}">${label}</button>`).join("")}
+          </div>
+          <div class="wb-advice-pills" role="group" aria-label="彩池篩選">
+            ${poolDefs.map(([p, label]) => `<button type="button" class="wb-chip${filter === p ? " is-active" : ""}" data-wb-action="advice-pool" data-pool="${p}">${label}</button>`).join("")}
+          </div>
+        </div>
+        <div class="wb-advice-kpis">
+          <div class="wb-advice-kpi"><span>出擊 / 觀望</span><strong>${plan.betRaceCount} 場出擊 · ${plan.skipRaceCount} 場觀望</strong></div>
+          <div class="wb-advice-kpi"><span>已選注數 / 總投入</span><strong>${plan.activeCount} 注 · HK$${plan.totalStakedHkd}</strong></div>
+          <div class="wb-advice-kpi"><span>單場最高 / 上限 (20%)</span><strong>HK$${plan.maxRaceStakedHkd} / HK$${plan.maxRaceBudget}</strong></div>
+          <div class="wb-advice-kpi"><span>單日停損提醒線 (60%)</span><strong>HK$${plan.stopLossHkd}</strong></div>
+          ${hasSettled ? `<div class="wb-advice-kpi is-settled"><span>賽後模擬實績（中 ${ss.wonCount}/${ss.settledCount} 注）</span><strong class="${ss.netProfitHkd >= 0 ? "is-pos" : "is-neg"}">派彩 $${ss.settledReturnHkd} · ${ss.netProfitHkd >= 0 ? "+" : ""}$${ss.netProfitHkd}（ROI ${ss.roiPct >= 0 ? "+" : ""}${ss.roiPct}%）</strong></div>` : ""}
+        </div>
+        ${skipRaces.length ? `<div class="wb-advice-skip-strip"><strong>觀望／棄場（${skipRaces.length} 場）：</strong><span>${esc(skipRaces.join("、"))}（無達標去水優勢或共振組合，不強行下單）</span></div>` : ""}
+        <div class="wb-advice-table-wrap">
+          <table class="wb-advice-table">
+            <thead>
+              <tr><th>選</th><th>場</th><th>彩池</th><th>組合與依據</th><th class="wb-num">模型率</th><th class="wb-num">賠率</th><th class="wb-num">優勢</th><th class="wb-num">注額</th><th>結算</th></tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+        <p class="wb-advice-disclaimer" role="note">※ 聲明：此面板為研究模擬與自訂預算分配工具；2,543 場歷史平注回測尚無正回報證據（kelly.js 維持凍結零異動），不構成保證盈利或投注勸誘。</p>
+      </section>`;
   }
 
   function renderFocusStrip() {
@@ -959,17 +1107,21 @@
       ${renderConfirmationPanel()}
       ${renderPostraceScorecard()}
       ${renderFocusStrip()}
+      ${(() => {
+        const advicePlan = computeBettingAdvice();
+        return `${renderBettingAdvicePanel(advicePlan)}
       ${hasSilks ? "" : `<div class="wb-notice wb-notice-gold"><span aria-hidden="true">ⓘ</span><span><strong>尚未包含綵衣及分段往績。</strong> 可按「取得／匯入馬簿」加入此賽日的 PDF；現有模型三駒保持不變。</span></div>`}
       <section class="wb-race-grid" aria-label="${esc(date)} 全日賽事">
-        ${races.map((race, idx) => renderRaceCard(race, idx)).join("")}
-      </section>
+        ${races.map((race, idx) => renderRaceCard(race, idx, advicePlan)).join("")}
+      </section>`;
+      })()}
       ${state.officialGear ? `<p class="wb-panel-note" role="note">官方配備擷取時間：${esc(new Date(state.officialGear.capturedAt).toLocaleString("zh-HK", {timeZone: "Asia/Hong_Kong"}))}（香港時間）。V9 Base／Gear 獨贏率：${pairStatus()}。三駒研究候選獨立顯示。</p>` : ""}
       <div class="wb-section-nav">
         <a class="wb-button" href="classic.html?meeting=${encodeURIComponent(date)}">開啟原有研究、賠率與賽後覆盤</a>
       </div>`;
   }
 
-  function renderRaceCard(race, cardIndex = 0) {
+  function renderRaceCard(race, cardIndex = 0, advicePlan = null) {
     const model = modelForRace(race);
     const picks = model.picks;
     const detailRows = picks.map((entry, index) => {
@@ -996,6 +1148,17 @@
           return `<span class="wb-qin-pill${q.resonant ? " is-resonant" : ""}${q.hitQin || q.hitQpl ? " is-hit" : ""}">#${q.pair[0]}-${q.pair[1]} ${esc(formatPercent(q.pQuinella))}${q.qinOdds ? ` (${q.qinOdds.toFixed(1)}倍)` : ""}${q.resonant ? " ★共振" : ""}${esc(hitTag)}</span>`;
         }).join("")}</div>
       </div>` : "";
+    let raceAdviceHtml = "";
+    if (advicePlan) {
+      const rSummary = advicePlan.raceSummaries.find((x) => Number(x.raceNo) === Number(race.no));
+      const rBets = advicePlan.items.filter((x) => Number(x.raceNo) === Number(race.no) && x.enabled && x.stakeHkd > 0);
+      if (rBets.length) {
+        const subTotal = rBets.reduce((s, x) => s + x.stakeHkd, 0);
+        raceAdviceHtml = `<div class="wb-advice-race-bar is-bet"><strong>本場建議（HK$${subTotal}）</strong><span>${esc(rBets.map((x) => `[${x.poolLabel}] ${x.selectionText} $${x.stakeHkd}`).join(" · "))}</span></div>`;
+      } else {
+        raceAdviceHtml = `<div class="wb-advice-race-bar is-skip"><strong>本場觀望</strong><span>${esc(rSummary?.skipReason || "已取消本場勾選或無達標優勢")}</span></div>`;
+      }
+    }
     let postStripHtml = "";
     if (post && post.top3.length) {
       const medals = ["🥇", "🥈", "🥉"];
@@ -1031,6 +1194,7 @@
         ${picks.map((entry, index) => renderPick(race, entry, index)).join("")}
       </div>
       ${postStripHtml}
+      ${raceAdviceHtml}
       <details class="wb-card-details">
         <summary>展開分數、連贏共振及模型說明</summary>
         <div class="wb-detail-picks">${detailRows}</div>
@@ -1796,6 +1960,29 @@
       const date = button.dataset.date;
       importDialog.close();
       loadMeeting(date).catch(renderFailure);
+    } else if (action === "advice-mode") {
+      state.advice.mode = button.dataset.mode;
+      saveAdvicePrefs();
+      render();
+    } else if (action === "advice-pool") {
+      state.advice.poolFilter = button.dataset.pool;
+      saveAdvicePrefs();
+      render();
+    } else if (action === "advice-reset") {
+      state.advice.disabledIds = {};
+      saveAdvicePrefs();
+      render();
+      notify("已重設全部建議勾選");
+    } else if (action === "advice-copy") {
+      const plan = computeBettingAdvice();
+      if (plan && window.GuayanBettingAdvice) {
+        const text = window.GuayanBettingAdvice.formatAdviceSlipText(plan);
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(text).then(() => notify("已複製純文字注單")).catch(() => notify("無法寫入剪貼簿"));
+        } else {
+          notify("此瀏覽器不支援自動複製");
+        }
+      }
     } else if (action === "delete-imported") {
       const date = button.dataset.date;
       if (!window.confirm(`確定刪除本機已儲存的 ${date} 馬簿嗎？`)) return;
@@ -1837,6 +2024,17 @@
       } else {
         state.compare = state.compare.filter((item) => item !== no);
       }
+      render();
+    } else if (target.id === "wb-advice-budget") {
+      const val = Math.max(50, Math.min(50000, Math.floor(Number(target.value) || 500)));
+      state.advice.budget = val;
+      saveAdvicePrefs();
+      render();
+    } else if (target.matches?.("[data-wb-advice-toggle]")) {
+      const id = target.dataset.wbAdviceToggle;
+      if (target.checked) delete state.advice.disabledIds[id];
+      else state.advice.disabledIds[id] = true;
+      saveAdvicePrefs();
       render();
     } else if (target.id === "wb-pdf-file" && target.files?.[0]) {
       importPdf(target.files[0]);
@@ -1951,6 +2149,8 @@
     renderConfirmationPanel,
     renderPostraceScorecard,
     renderFocusStrip,
+    computeBettingAdvice,
+    renderBettingAdvicePanel,
     computeFocusRunners,
     computeQuinellaSynergy,
     postraceForRace,
