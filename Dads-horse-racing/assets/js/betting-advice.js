@@ -146,6 +146,46 @@
     const context = input.context || null;
     const liveAdjust = input.liveAdjust || null;
     const oddsFlow = input.oddsFlow || null;
+    const conditionPrep = input.conditionPrep || null;
+
+    function attachPrep(item, rno) {
+      const prepRace = conditionPrep?.races?.[String(rno)]?.runners || {};
+      const matched = [];
+      for (const h of item.horses || []) {
+        const p = prepRace[String(h)];
+        if (p && p.hasSwitch) matched.push({ horseNo: h, ...p });
+      }
+      if (!matched.length) {
+        item.prepAlert = null;
+        return item;
+      }
+      const rank = { red: 3, amber: 2, green: 1, none: 0 };
+      matched.sort((a, b) => (rank[b.readiness] || 0) - (rank[a.readiness] || 0));
+      const worst = matched[0];
+      const swLabels = [];
+      for (const m of matched) {
+        for (const s of (m.switches || [])) {
+          if (s.label && !swLabels.includes(s.label)) swLabels.push(s.label);
+        }
+      }
+      item.prepAlert = {
+        readiness: worst.readiness,
+        readinessLabel: worst.readinessLabel,
+        switches: swLabels.slice(0, 3),
+        summary: worst.summary,
+        trialCount60d: worst.trial?.count60d ?? 0,
+        gallops21d: worst.trackwork?.gallops21d ?? 0,
+      };
+      if (worst.readiness === "red") {
+        item.tier = Math.min(item.tier || 1.0, 1.0);
+        item.reasons.push("🔴 條件切換欠對應操試（鎖 1u）");
+      } else if (worst.readiness === "amber") {
+        item.reasons.push(`🟡 切換局部驗證（${swLabels.slice(0, 2).join("／")}）`);
+      } else if (worst.readiness === "green") {
+        item.reasons.push(`🟢 切換操試充足（${swLabels.slice(0, 2).join("／")}）`);
+      }
+      return item;
+    }
 
     const items = [];
     const raceSummaries = [];
@@ -231,7 +271,7 @@
         });
       }
       winCandidates.sort((a, b) => b.edge - a.edge);
-      raceItems.push(...winCandidates.slice(0, 2));
+      raceItems.push(...winCandidates.slice(0, 2).map((it) => attachPrep(it, rno)));
 
       // 2. 位置 PLA：穩健位置值博
       const plaCandidates = [];
@@ -280,7 +320,7 @@
         });
       }
       plaCandidates.sort((a, b) => b.edge - a.edge);
-      if (plaCandidates.length) raceItems.push(plaCandidates[0]);
+      if (plaCandidates.length) raceItems.push(attachPrep(plaCandidates[0], rno));
 
       // 3. 連贏 QIN & 位置 Q QPL：V10.1 × V9.9.1 共振優先
       const probSrc = v10Reg || v9Reg;
@@ -365,8 +405,8 @@
         }
         qinCands.sort((a, b) => b.pModel - a.pModel);
         qplCands.sort((a, b) => b.pModel - a.pModel);
-        raceItems.push(...qinCands.slice(0, 2));
-        if (qplCands.length) raceItems.push(qplCands[0]);
+        raceItems.push(...qinCands.slice(0, 2).map((it) => attachPrep(it, rno)));
+        if (qplCands.length) raceItems.push(attachPrep(qplCands[0], rno));
       }
 
       const skipReason = raceItems.length

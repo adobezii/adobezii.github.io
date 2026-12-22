@@ -27,6 +27,7 @@
     v10Shadow: null,
     liveAdjust: null,
     oddsFlow: null,
+    conditionPrep: null,
     postrace: null,
     context: null,
     raceMode: "cards",
@@ -34,7 +35,16 @@
     picksOnly: false,
     tab: "profile",
     lastError: null,
-    advice: { budget: 500, mode: "tiered", poolFilter: "ALL", disabledIds: {}, loadedDate: null },
+    advice: {
+      budget: 500,
+      mode: "tiered",
+      poolFilter: "ALL",
+      viewMode: "grouped",
+      selectedOnly: false,
+      switchOnly: false,
+      disabledIds: {},
+      loadedDate: null,
+    },
   };
 
   const main = document.getElementById("workbench-main");
@@ -386,6 +396,62 @@
     return candidates.slice(0, maxItems);
   }
 
+  function conditionPrepFor(raceNo, horseNo) {
+    return state.conditionPrep?.races?.[String(raceNo)]?.runners?.[String(horseNo)] || null;
+  }
+
+  function prepDotEmoji(readiness) {
+    if (readiness === "green") return "🟢";
+    if (readiness === "amber") return "🟡";
+    if (readiness === "red") return "🔴";
+    return "";
+  }
+
+  function renderConditionPrepCard(race, entry) {
+    const no = runnerNumber(entry);
+    const prep = conditionPrepFor(race.no, no);
+    if (!prep) return "";
+    const prev = prep.prevRun;
+    const tw = prep.trackwork || {};
+    const tr = prep.trial || {};
+    const swHtml = prep.hasSwitch
+      ? prep.switches.map((s) => `<span class="wb-prep-tag${s.major ? " is-major" : ""}">${esc(s.label)}</span>`).join("")
+      : '<span class="wb-prep-tag is-steady">條件連貫（與前仗一致）</span>';
+    const trialRows = (tr.recent || []).length
+      ? tr.recent.map((t) => `<div class="wb-prep-trial-row">
+          <strong>${esc(t.date)}（${t.daysAgo}日前）</strong>
+          <span>${esc(t.venue)} · ${esc(t.surface)} ${t.distance}m${t.matchesSurface ? " ✓同場地" : ""}</span>
+          <span>第 ${t.placing}/${t.fieldSize} 名${t.margin ? `（${esc(t.margin)}）` : ""}</span>
+          ${t.comment ? `<small>${esc(t.comment)}</small>` : ""}
+        </div>`).join("")
+      : '<p class="wb-panel-note">近 60 天無試閘紀錄。</p>';
+    const zTxt = finite(tw.bestLast400Z) ? `（速度 Z ${tw.bestLast400Z >= 0 ? "+" : ""}${tw.bestLast400Z.toFixed(2)}）` : "";
+    const l400Txt = finite(tw.bestLast400Sec) ? `${tw.bestLast400Sec.toFixed(1)}s${zTxt}` : "未見分段";
+    return `<section class="wb-panel wb-prep-card is-${esc(prep.readiness || "none")}">
+      <div class="wb-prep-card-head">
+        <h3>條件切換 × 晨課與試閘對照</h3>
+        <span class="wb-prep-pill is-${esc(prep.readiness || "none")}">${prepDotEmoji(prep.readiness)} ${esc(prep.readinessLabel || "條件連貫")}</span>
+      </div>
+      <div class="wb-prep-tags">${swHtml}</div>
+      <p class="wb-prep-summary">${esc(prep.summary || "")}${prev ? ` ｜ 前仗：${esc(prev.date)} ${esc(prev.venue)} ${esc(prev.surface)} ${prev.distance}m` : ""}</p>
+      <div class="wb-prep-grid">
+        <div class="wb-prep-col">
+          <h4>近 60 天試閘表現（${tr.count60d || 0} 次）</h4>
+          ${trialRows}
+        </div>
+        <div class="wb-prep-col">
+          <h4>近 21 天晨課快跳（${tw.gallops21d || 0} 次）</h4>
+          <div class="wb-prep-metrics">
+            <div><span>最近快跳</span><strong>${tw.daysSinceLastGallop != null ? `${tw.daysSinceLastGallop} 天前` : "無"}</strong></div>
+            <div><span>最快末段 400m</span><strong>${esc(l400Txt)}</strong></div>
+            <div><span>出賽騎師親操／親試</span><strong>${tw.jockeyGalloped21d ? "✓ 親操" : "—"} / ${tr.jockeyTrialed ? "✓ 親試" : "—"}</strong></div>
+            <div><span>試閘後快跳收操</span><strong>${tw.postTrialGallops || 0} 次</strong></div>
+          </div>
+        </div>
+      </div>
+    </section>`;
+  }
+
   function adviceStorageKey(date) {
     return `guayan_advice_v1_${date || state.date || "default"}`;
   }
@@ -404,6 +470,9 @@
       }
       if (["flat", "tiered", "capped"].includes(parsed.mode)) state.advice.mode = parsed.mode;
       if (["ALL", "WIN", "PLA", "QIN", "QPL"].includes(parsed.poolFilter)) state.advice.poolFilter = parsed.poolFilter;
+      if (["grouped", "table"].includes(parsed.viewMode)) state.advice.viewMode = parsed.viewMode;
+      if (typeof parsed.selectedOnly === "boolean") state.advice.selectedOnly = parsed.selectedOnly;
+      if (typeof parsed.switchOnly === "boolean") state.advice.switchOnly = parsed.switchOnly;
       if (parsed.disabledIds && typeof parsed.disabledIds === "object") state.advice.disabledIds = parsed.disabledIds;
     } catch (_) {}
   }
@@ -414,6 +483,9 @@
         budget: state.advice.budget,
         mode: state.advice.mode,
         poolFilter: state.advice.poolFilter,
+        viewMode: state.advice.viewMode,
+        selectedOnly: state.advice.selectedOnly,
+        switchOnly: state.advice.switchOnly,
         disabledIds: state.advice.disabledIds,
       }));
     } catch (_) {}
@@ -432,6 +504,7 @@
       context: state.context,
       liveAdjust: state.liveAdjust,
       oddsFlow: state.oddsFlow,
+      conditionPrep: state.conditionPrep,
     });
     const allocated = engine.allocateStakes(rawPlan, {
       totalBudget: state.advice.budget,
@@ -445,11 +518,21 @@
     const plan = existingPlan || computeBettingAdvice();
     if (!plan) return "";
     const filter = state.advice.poolFilter || "ALL";
-    const visibleItems = filter === "ALL" ? plan.items : plan.items.filter((it) => it.pool === filter);
+    const viewMode = state.advice.viewMode || "grouped";
+    const selectedOnly = Boolean(state.advice.selectedOnly);
+    const switchOnly = Boolean(state.advice.switchOnly);
+
+    const visibleItems = plan.items.filter((it) => {
+      if (filter !== "ALL" && it.pool !== filter) return false;
+      if (selectedOnly && !it.enabled) return false;
+      if (switchOnly && !it.prepAlert) return false;
+      return true;
+    });
+
     const modeDefs = [
       ["flat", "平注 1u"],
       ["tiered", "信心分級 1u–2u"],
-      ["capped", "保守比例封頂"],
+      ["capped", "保守封頂"],
     ];
     const poolDefs = [
       ["ALL", `全部 (${plan.items.length})`],
@@ -461,56 +544,136 @@
     const ss = plan.settlementSummary;
     const hasSettled = ss && ss.settledCount > 0;
     const skipRaces = plan.raceSummaries.filter((r) => r.status === "skip").map((r) => `R${String(r.raceNo).padStart(2, "0")}`);
+    const switchCount = plan.items.filter((i) => i.prepAlert).length;
 
-    const rowsHtml = visibleItems.length ? visibleItems.map((it) => {
-      const oddsTxt = finite(it.odds) ? `${it.odds.toFixed(2)}倍` : (it.pendingOddsVerify ? "待開盤" : "—");
-      const edgeTxt = (it.pool === "WIN" || it.pool === "PLA") && finite(it.edge)
-        ? `+${(it.edge * 100).toFixed(1)}%`
-        : (it.resonant ? "★共振" : "—");
+    const prepBadgeHtml = (it) => {
+      if (!it.prepAlert) return "";
+      const p = it.prepAlert;
+      return `<span class="wb-prep-mini is-${esc(p.readiness)}" title="${esc(p.summary)}">${prepDotEmoji(p.readiness)} ${esc(p.switches.slice(0, 2).join("／") || p.readinessLabel)}</span>`;
+    };
+
+    const settleBadgeHtml = (it) => {
       const st = it.settlement || { status: "pending" };
-      let settleCell = '<span class="wb-advice-st is-pending">待賽</span>';
-      if (!it.enabled) settleCell = '<span class="wb-advice-st is-off">未選</span>';
-      else if (st.status === "won") settleCell = `<span class="wb-advice-st is-won">命中 +$${st.profitHkd.toFixed(1)}</span>`;
-      else if (st.status === "lost") settleCell = `<span class="wb-advice-st is-lost">未中 -$${it.stakeHkd}</span>`;
-      else if (st.status === "refund") settleCell = `<span class="wb-advice-st is-pending">退賽退款</span>`;
-      const flowChip = it.flowSignal === "steam"
-        ? '<span class="wb-flow-chip is-steam">🔥熱捧</span>'
-        : (it.flowSignal === "drift" ? '<span class="wb-flow-chip is-drift">❄走冷</span>' : "");
-      return `<tr class="${it.enabled ? "" : "is-disabled"}">
-        <td><input type="checkbox" data-wb-advice-toggle="${esc(it.id)}" ${it.enabled ? "checked" : ""} aria-label="勾選 ${esc(it.selectionText)}"></td>
-        <td><strong>R${String(it.raceNo).padStart(2, "0")}</strong></td>
-        <td><span class="wb-advice-pool is-${it.pool.toLowerCase()}">${esc(it.poolLabel)}</span></td>
-        <td><strong>${esc(it.selectionText)}</strong> ${flowChip}<div class="wb-advice-reasons">${esc(it.reasons.join(" · "))}</div></td>
-        <td class="wb-num">${(it.pModel * 100).toFixed(1)}%</td>
-        <td class="wb-num">${esc(oddsTxt)}</td>
-        <td class="wb-num"><strong>${esc(edgeTxt)}</strong></td>
-        <td class="wb-num"><strong>${it.enabled ? `$${it.stakeHkd}` : "$0"}</strong>${it.raceCapped ? '<small class="wb-cap-note">限20%</small>' : ""}</td>
-        <td>${settleCell}</td>
-      </tr>`;
-    }).join("") : `<tr><td colspan="9" class="wb-advice-empty">目前篩選條件下無達標注項（嚴守風控：寧缺勿濫，建議觀望）。</td></tr>`;
+      if (!it.enabled) return '<span class="wb-advice-st is-off">未選</span>';
+      if (st.status === "won") return `<span class="wb-advice-st is-won">命中 +$${st.profitHkd.toFixed(1)}</span>`;
+      if (st.status === "lost") return `<span class="wb-advice-st is-lost">未中 -$${it.stakeHkd}</span>`;
+      if (st.status === "refund") return '<span class="wb-advice-st is-pending">退賽退款</span>';
+      return '<span class="wb-advice-st is-pending">待賽</span>';
+    };
+
+    let bodyHtml = "";
+    if (viewMode === "grouped") {
+      const byRace = new Map();
+      for (const it of visibleItems) {
+        if (!byRace.has(it.raceNo)) byRace.set(it.raceNo, []);
+        byRace.get(it.raceNo).push(it);
+      }
+      if (!byRace.size) {
+        bodyHtml = '<div class="wb-advice-empty">目前篩選條件下無達標注項（嚴守風控：寧缺勿濫，建議觀望）。</div>';
+      } else {
+        const cards = [...byRace.entries()].sort((a, b) => a[0] - b[0]).map(([rno, list]) => {
+          const allItemsInRace = plan.items.filter((x) => x.raceNo === rno);
+          const allEnabled = allItemsInRace.some((x) => x.enabled);
+          const raceStake = allItemsInRace.filter((x) => x.enabled).reduce((s, x) => s + x.stakeHkd, 0);
+          const pct = plan.maxRaceBudget > 0 ? Math.min(100, Math.round((raceStake / plan.maxRaceBudget) * 100)) : 0;
+          const rows = list.map((it) => {
+            const oddsTxt = finite(it.odds) ? `${it.odds.toFixed(1)}x` : (it.pendingOddsVerify ? "待開盤" : "—");
+            const edgeTxt = (it.pool === "WIN" || it.pool === "PLA") && finite(it.edge)
+              ? `+${(it.edge * 100).toFixed(1)}%`
+              : (it.resonant ? "★共振" : "—");
+            const flowChip = it.flowSignal === "steam"
+              ? '<span class="wb-flow-chip is-steam">🔥</span>'
+              : (it.flowSignal === "drift" ? '<span class="wb-flow-chip is-drift">❄</span>' : "");
+            return `<label class="wb-advice-item${it.enabled ? "" : " is-disabled"}">
+              <input type="checkbox" data-wb-advice-toggle="${esc(it.id)}" ${it.enabled ? "checked" : ""}>
+              <span class="wb-advice-pool is-${it.pool.toLowerCase()}">${esc(it.poolLabel)}</span>
+              <span class="wb-advice-item-main">
+                <strong>${esc(it.selectionText)}</strong> ${flowChip} ${prepBadgeHtml(it)}
+                <small>${esc(oddsTxt)} · ${esc(edgeTxt)}</small>
+              </span>
+              <span class="wb-advice-item-right">
+                <b>${it.enabled ? `$${it.stakeHkd}` : "$0"}</b>
+                ${hasSettled ? settleBadgeHtml(it) : ""}
+              </span>
+            </label>`;
+          }).join("");
+          return `<div class="wb-advice-race-group">
+            <div class="wb-advice-rg-head">
+              <label class="wb-advice-rg-toggle">
+                <input type="checkbox" data-wb-advice-race-toggle="${rno}" ${allEnabled ? "checked" : ""}>
+                <strong>第 ${String(rno).padStart(2, "0")} 場</strong>
+              </label>
+              <span class="wb-advice-rg-sub">${list.length} 注 · <b>HK$${raceStake}</b></span>
+            </div>
+            <div class="wb-advice-cap-bar" title="單場 20% 上限使用率：${pct}%"><span style="width:${pct}%"></span></div>
+            <div class="wb-advice-rg-list">${rows}</div>
+          </div>`;
+        }).join("");
+        bodyHtml = `<div class="wb-advice-group-grid">${cards}</div>`;
+      }
+    } else {
+      const rowsHtml = visibleItems.length ? visibleItems.map((it) => {
+        const oddsTxt = finite(it.odds) ? `${it.odds.toFixed(2)}倍` : (it.pendingOddsVerify ? "待開盤" : "—");
+        const edgeTxt = (it.pool === "WIN" || it.pool === "PLA") && finite(it.edge)
+          ? `+${(it.edge * 100).toFixed(1)}%`
+          : (it.resonant ? "★共振" : "—");
+        const flowChip = it.flowSignal === "steam"
+          ? '<span class="wb-flow-chip is-steam">🔥熱捧</span>'
+          : (it.flowSignal === "drift" ? '<span class="wb-flow-chip is-drift">❄走冷</span>' : "");
+        return `<tr class="${it.enabled ? "" : "is-disabled"}">
+          <td data-label="選"><input type="checkbox" data-wb-advice-toggle="${esc(it.id)}" ${it.enabled ? "checked" : ""} aria-label="勾選 ${esc(it.selectionText)}"></td>
+          <td data-label="場"><strong>R${String(it.raceNo).padStart(2, "0")}</strong></td>
+          <td data-label="彩池"><span class="wb-advice-pool is-${it.pool.toLowerCase()}">${esc(it.poolLabel)}</span></td>
+          <td data-label="組合"><strong>${esc(it.selectionText)}</strong> ${flowChip} ${prepBadgeHtml(it)}<div class="wb-advice-reasons">${esc(it.reasons.join(" · "))}</div></td>
+          <td data-label="模型率" class="wb-num">${(it.pModel * 100).toFixed(1)}%</td>
+          <td data-label="賠率" class="wb-num">${esc(oddsTxt)}</td>
+          <td data-label="優勢" class="wb-num"><strong>${esc(edgeTxt)}</strong></td>
+          <td data-label="注額" class="wb-num"><strong>${it.enabled ? `$${it.stakeHkd}` : "$0"}</strong>${it.raceCapped ? '<small class="wb-cap-note">限20%</small>' : ""}</td>
+          <td data-label="結算">${settleBadgeHtml(it)}</td>
+        </tr>`;
+      }).join("") : `<tr><td colspan="9" class="wb-advice-empty">目前篩選條件下無達標注項（嚴守風控：寧缺勿濫，建議觀望）。</td></tr>`;
+      bodyHtml = `<div class="wb-advice-table-wrap">
+        <table class="wb-advice-table">
+          <thead>
+            <tr><th>選</th><th>場</th><th>彩池</th><th>組合與依據</th><th class="wb-num">模型率</th><th class="wb-num">賠率</th><th class="wb-num">優勢</th><th class="wb-num">注額</th><th>結算</th></tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>`;
+    }
 
     return `
       <section class="wb-advice-panel" aria-label="全日投注建議總表">
         <div class="wb-advice-head">
           <div>
             <strong>全日投注建議（雙核共識＋Chapman 風控）</strong>
-            <p class="wb-advice-sub">獨贏／位置採 V9 × V10 雙核交集（勝率 ≥8%、賠率 ≤25x、去水優勢 ≥+5%）；連贏／位置Q 採 V10 × V9.9.1 共振優先；無達標場次自動觀望。</p>
+            <p class="wb-advice-sub">V9 × V10 雙核交集（勝率 ≥8%、賠率 ≤25x、去水優勢 ≥+5%）＋ V10 × V9.9.1 共振；條件切換亮 🔴 欠對應操試自動鎖定 1u。</p>
           </div>
           <div class="wb-advice-actions">
+            <button type="button" class="wb-chip${viewMode === "grouped" ? " is-active" : ""}" data-wb-action="advice-view" data-view="grouped">按場次精簡</button>
+            <button type="button" class="wb-chip${viewMode === "table" ? " is-active" : ""}" data-wb-action="advice-view" data-view="table">完整明細表</button>
             <button type="button" class="wb-button wb-button-primary" data-wb-action="advice-copy">一鍵複製注單</button>
             <button type="button" class="wb-button" data-wb-action="advice-reset">重設勾選</button>
           </div>
         </div>
         <div class="wb-advice-controls">
-          <label class="wb-advice-budget-field">
-            <span>全日總預算 (HK$)</span>
-            <input type="number" id="wb-advice-budget" min="50" max="50000" step="50" value="${plan.budget}">
-          </label>
-          <div class="wb-advice-pills" role="group" aria-label="注碼分配模式">
-            ${modeDefs.map(([m, label]) => `<button type="button" class="wb-chip${plan.mode === m ? " is-active" : ""}" data-wb-action="advice-mode" data-mode="${m}">${label}</button>`).join("")}
+          <div class="wb-advice-ctrl-row">
+            <label class="wb-advice-budget-field">
+              <span>總預算 (HK$)</span>
+              <input type="number" id="wb-advice-budget" min="50" max="50000" step="50" value="${plan.budget}">
+            </label>
+            <div class="wb-advice-pills" role="group" aria-label="注碼分配模式">
+              ${modeDefs.map(([m, label]) => `<button type="button" class="wb-chip${plan.mode === m ? " is-active" : ""}" data-wb-action="advice-mode" data-mode="${m}">${label}</button>`).join("")}
+            </div>
           </div>
-          <div class="wb-advice-pills" role="group" aria-label="彩池篩選">
-            ${poolDefs.map(([p, label]) => `<button type="button" class="wb-chip${filter === p ? " is-active" : ""}" data-wb-action="advice-pool" data-pool="${p}">${label}</button>`).join("")}
+          <div class="wb-advice-ctrl-row">
+            <div class="wb-advice-pills" role="group" aria-label="彩池篩選">
+              ${poolDefs.map(([p, label]) => `<button type="button" class="wb-chip${filter === p ? " is-active" : ""}" data-wb-action="advice-pool" data-pool="${p}">${label}</button>`).join("")}
+            </div>
+            <div class="wb-advice-pills" role="group" aria-label="快速過濾">
+              <button type="button" class="wb-chip${selectedOnly ? " is-active" : ""}" data-wb-action="advice-selected-only">只看已選</button>
+              <button type="button" class="wb-chip${switchOnly ? " is-active" : ""}" data-wb-action="advice-switch-only">條件切換 / 警示 (${switchCount})</button>
+            </div>
           </div>
         </div>
         <div class="wb-advice-kpis">
@@ -521,14 +684,7 @@
           ${hasSettled ? `<div class="wb-advice-kpi is-settled"><span>賽後模擬實績（中 ${ss.wonCount}/${ss.settledCount} 注）</span><strong class="${ss.netProfitHkd >= 0 ? "is-pos" : "is-neg"}">派彩 $${ss.settledReturnHkd} · ${ss.netProfitHkd >= 0 ? "+" : ""}$${ss.netProfitHkd}（ROI ${ss.roiPct >= 0 ? "+" : ""}${ss.roiPct}%）</strong></div>` : ""}
         </div>
         ${skipRaces.length ? `<div class="wb-advice-skip-strip"><strong>觀望／棄場（${skipRaces.length} 場）：</strong><span>${esc(skipRaces.join("、"))}（無達標去水優勢或共振組合，不強行下單）</span></div>` : ""}
-        <div class="wb-advice-table-wrap">
-          <table class="wb-advice-table">
-            <thead>
-              <tr><th>選</th><th>場</th><th>彩池</th><th>組合與依據</th><th class="wb-num">模型率</th><th class="wb-num">賠率</th><th class="wb-num">優勢</th><th class="wb-num">注額</th><th>結算</th></tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-        </div>
+        ${bodyHtml}
         <p class="wb-advice-disclaimer" role="note">※ 聲明：此面板為研究模擬與自訂預算分配工具；2,543 場歷史平注回測尚無正回報證據（kelly.js 維持凍結零異動），不構成保證盈利或投注勸誘。</p>
       </section>`;
   }
@@ -982,6 +1138,8 @@
       await optionalScript(`assets/data/odds-flow-${date}.js`);
       await optionalScript(`assets/data/context-${date}.js`);
     }
+    delete window.CONDITION_PREP_REGISTRY?.[date];
+    await optionalScript(`assets/data/condition-prep-${date}.js`);
     await optionalScript(`assets/data/postrace-${date}.js`);
     state.date = date;
     state.meeting = meeting;
@@ -991,6 +1149,7 @@
     state.v10Shadow = window.V10_SHADOW_REGISTRY?.[date] || null;
     state.liveAdjust = window.LIVE_ADJUST_REGISTRY?.[date] || null;
     state.oddsFlow = window.ODDS_FLOW_REGISTRY?.[date] || null;
+    state.conditionPrep = window.CONDITION_PREP_REGISTRY?.[date] || null;
     state.postrace = window.POSTRACE_DATA?.date === date ? window.POSTRACE_DATA : null;
     state.context = window.MARKET_CONTEXT?.meetingId === meeting.source?.meetingId ? window.MARKET_CONTEXT : null;
     state.sourceKind = "packaged";
@@ -1333,8 +1492,12 @@
         const v9Base = state.officialGear ? pairedWinLabel(entry) : (v9 ? formatPercent(v9.pWin) : "—");
         const v9Cell = v10 ? `${v9Base} · V10 ${formatPercent(v10.pWin)}` : v9Base;
         const oddsCell = mkt ? `${mkt.odds.toFixed(1)} (${formatPercent(mkt.implied)})` : "—";
+        const prep = conditionPrepFor(race.no, no);
+        const prepHtml = prep?.hasSwitch
+          ? `<div class="wb-table-prep"><span class="wb-prep-mini is-${esc(prep.readiness)}" title="${esc(prep.summary)}">${prepDotEmoji(prep.readiness)} ${esc(prep.switches.slice(0, 2).map((s) => s.label).join(" · "))}</span></div>`
+          : "";
         return `<tr>
-          <th scope="row"><div class="wb-table-horse">${silkMarkup(entry, race.no, "table")}<button class="wb-table-link" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}">${no} 號 · ${esc(runnerName(entry))}</button></div></th>
+          <th scope="row"><div class="wb-table-horse">${silkMarkup(entry, race.no, "table")}<div><button class="wb-table-link" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}">${no} 號 · ${esc(runnerName(entry))}</button>${prepHtml}</div></div></th>
           <td data-col="cmp"><label class="wb-check"><input type="checkbox" data-wb-compare="${no}"${checked ? " checked" : ""}${!checked && state.compare.length >= MAX_COMPARE ? " disabled" : ""} aria-label="比較 ${esc(runnerName(entry))}"></label></td>
           <td data-col="jt">${esc(runnerValue(entry, "jockey"))}<br><small>${esc(runnerValue(entry, "trainer"))}</small></td>
           <td data-col="draw">${esc(runnerValue(entry, "draw") ?? "—")}</td><td data-col="wt">${esc(runnerValue(entry, "weight") ?? "—")}</td>
@@ -1502,7 +1665,8 @@
       [officialGearFor(entry) ? "官方配備" : "配備", gearLabel(entry, enrichment).text],
       ...(state.officialGear ? [["V9 獨贏率 Base／Gear", pairedWinLabel(entry)]] : []),
     ];
-    return `<section class="wb-panel"><h3>馬匹檔案</h3>
+    return `${renderConditionPrepCard(race, entry)}
+      <section class="wb-panel"><h3>馬匹檔案</h3>
       <div class="wb-profile-grid">${fields.map(([label, value]) => `<div class="wb-profile-field"><span>${label}</span><strong>${esc(value)}</strong></div>`).join("")}</div>
       </section>
       <section class="wb-panel"><h3>本會賽績</h3>
@@ -1968,6 +2132,18 @@
       state.advice.poolFilter = button.dataset.pool;
       saveAdvicePrefs();
       render();
+    } else if (action === "advice-view") {
+      state.advice.viewMode = button.dataset.view === "table" ? "table" : "grouped";
+      saveAdvicePrefs();
+      render();
+    } else if (action === "advice-selected-only") {
+      state.advice.selectedOnly = !state.advice.selectedOnly;
+      saveAdvicePrefs();
+      render();
+    } else if (action === "advice-switch-only") {
+      state.advice.switchOnly = !state.advice.switchOnly;
+      saveAdvicePrefs();
+      render();
     } else if (action === "advice-reset") {
       state.advice.disabledIds = {};
       saveAdvicePrefs();
@@ -2036,6 +2212,18 @@
       else state.advice.disabledIds[id] = true;
       saveAdvicePrefs();
       render();
+    } else if (target.matches?.("[data-wb-advice-race-toggle]")) {
+      const rno = Number(target.dataset.wbAdviceRaceToggle);
+      const plan = computeBettingAdvice();
+      if (plan) {
+        for (const it of plan.items) {
+          if (Number(it.raceNo) !== rno) continue;
+          if (target.checked) delete state.advice.disabledIds[it.id];
+          else state.advice.disabledIds[it.id] = true;
+        }
+        saveAdvicePrefs();
+        render();
+      }
     } else if (target.id === "wb-pdf-file" && target.files?.[0]) {
       importPdf(target.files[0]);
     }
@@ -2151,6 +2339,8 @@
     renderFocusStrip,
     computeBettingAdvice,
     renderBettingAdvicePanel,
+    conditionPrepFor,
+    renderConditionPrepCard,
     computeFocusRunners,
     computeQuinellaSynergy,
     postraceForRace,
