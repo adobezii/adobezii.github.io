@@ -1051,6 +1051,11 @@
       ? `${modelShortLabel(firstRaceModel)} 最新排位三駒模型 · 對照 ranking-v1`
       : `${customLabel()} · 相對研究訊號`;
     const latestBench = bench.latest;
+    const v991Overlay = window.V991_PROSPECTIVE_REGISTRY?.[meetingDate] || null;
+    const v991Cutoff = v991Overlay?.trainingCutoff || v991Overlay?.cutoff || latestBench.trainingCutoff;
+    const v991StatusText = v991Overlay
+      ? `${meetingDate} ${venue}排位快照已套用此模型。cutoff ${v991Cutoff}。`
+      : `${meetingDate} ${venue}排位快照尚未載入此模型。`;
     return `<section class="hero">
       <div class="hero-copy"><div class="hero-kicker">${esc(venue)} · ${esc(data.source.course)} · ${esc(meetingDate)}</div>
         <h2>每一個排名，<br>都看得到依據。</h2>
@@ -1060,28 +1065,6 @@
       <div class="hero-side"><div class="eyebrow">YOUR LOCAL RESEARCH DESK</div><div class="hero-counts"><div><strong>${data.races.length}</strong><span>場${esc(venue)}賽事</span></div><div><strong>${entryCount}</strong><span>匹正選馬快照</span></div></div><p class="panel-note">可外部請求 · 但不連接真實投注<br>${data.source.status === "public_racecard_html_imported" ? "公開排位表 HTML 本機快取 · 無分段明細" : "PDF 文字層核對 · 圖像跑法待覆核"}</p></div>
       </section>
       <div class="toolbar"><div><div class="eyebrow">MEETING OVERVIEW</div><h3>${esc(meetingDate)} · ${esc(venue)} · ${data.races.length} 場</h3></div><span class="toolbar-label">${esc(overviewModelLabel)}</span></div>
-      <section class="panel benchmark-panel" style="margin-bottom:20px">
-        <div class="panel-head"><div><div class="eyebrow">LATEST MODEL · ${esc(latestBench.shortLabel)} 排位三駒</div><h3>最新模型 ${esc(latestBench.shortLabel)}（每場固定選三匹・不用當場賠率）</h3></div><span class="tag">${esc(latestBench.protocol)}</span></div>
-        <div class="context-strip">${[
-          [`最新模型版本`, `${latestBench.modelVersion} · 研究候選`],
-          [`${latestBench.shortLabel} 主驗證`, `${latestBench.n.toLocaleString("en-US")} 場（11 季）`],
-          [`${latestBench.shortLabel} 三匹全中（不計次序）`, `${latestBench.allThree} 場（${(latestBench.allThreeRate * 100).toFixed(2)}%）`],
-          [`${latestBench.shortLabel} 至少中兩匹`, `${latestBench.atLeastTwo.toLocaleString("en-US")} 場（${(latestBench.atLeastTwoRate * 100).toFixed(2)}%）`],
-          [`${latestBench.shortLabel} 次序全中`, `${latestBench.ordered} 場`],
-          [`對第一版全中`, `${latestBench.round1.allThree} → ${latestBench.allThree}（+${latestBench.deltaAllThree} 場 / +${latestBench.deltaAllThreePp.toFixed(3)}pp，95% CI ${latestBench.ci95AllThreePp[0].toFixed(3)} 至 ${latestBench.ci95AllThreePp[1].toFixed(3)}）`],
-          [`對終盤賠率三匹（僅對照）`, `全中 ${latestBench.marketTop3.allThree} 場 · 至少兩匹 ${latestBench.marketTop3.atLeastTwo.toLocaleString("en-US")} 場`],
-          [`季度方向（全中）`, `${latestBench.seasons.up} 升 / ${latestBench.seasons.same} 同 / ${latestBench.seasons.down} 跌`],
-        ].map(([k, v]) => `<div class="context-item"><span>${k}</span><strong>${esc(v)}</strong></div>`).join("")}</div>
-        <p class="panel-note">${esc(latestBench.caveat)} 2026-12-16 跑馬地排位快照已套用此模型。cutoff ${esc(latestBench.trainingCutoff)}。</p>
-        <hr class="card-rule">
-        <div class="panel-head"><div><div class="eyebrow">WALK-FORWARD OOS BENCHMARK</div><h3>正式彩池模型驗證摘要（${esc(bench.raceCount)} 場滾動樣本外）</h3></div><span class="tag">${esc(bench.protocol)}</span></div><div class="context-strip">${[
-        [`現行冠軍 ${bench.v8.shortLabel} (跨家族混合)`, `${bench.v8.winLogLoss.toFixed(4)}（${bench.v8.modelVersion}）`],
-        [`${bench.v8.shortLabel} WIN 首選 / 前三`, `${(bench.v8.top1 * 100).toFixed(1)}% / ${(bench.v8.top3 * 100).toFixed(1)}%`],
-        [`${bench.v8.shortLabel} 連贏 Top-6 覆蓋`, `${(bench.v8.qinTop6 * 100).toFixed(2)}%`],
-        [`${bench.v8.shortLabel} WIN 平注 vs 17.5%抽水`, `+${(bench.v8.flatWinTop1LiftVsTakeout * 100).toFixed(2)}%（ROI ${(bench.v8.flatWinTop1Roi * 100).toFixed(2)}%）`],
-        [`${bench.v8.shortLabel} PLA 平注 vs 17.5%抽水`, `+${(bench.v8.flatPlaTop1LiftVsTakeout * 100).toFixed(2)}%`],
-        ["前代 V8.0 / V7 基準", `V8 ${bench.v8Baseline.winLogLoss.toFixed(4)}（p=${bench.v8Baseline.pValueVsV8.toFixed(4)}）· V7 ${bench.v7.winLogLoss.toFixed(4)}`],
-      ].map(([k, v]) => `<div class="context-item"><span>${k}</span><strong>${esc(v)}</strong></div>`).join("")}</div>${legacyDetails}</section>
       ${renderWetRunnersFinder()}
       <section class="race-grid">${data.races.map((race) => {
         const result = engine.analyze(race, "normal", { weights: customWeights, asOf: data.source.capturedAt });
@@ -1090,19 +1073,56 @@
         const topRows = getPrimaryRunnerRows(race, result, activeModel).slice(0, 3);
         const usingModel = !hasCustomWeights() && (activeModel.status === "validated" || isTop3Model);
         const modelShort = modelShortLabel(activeModel);
+        const latest = latestMarketQuotes(race);
+        const nameNorm = String(race.name || "").replace(/\s+/g, "");
+        const hasClassAndDistInTitle = race.className && nameNorm.includes(String(race.className).replace(/\s+/g, "")) && nameNorm.includes(`${race.distance}米`);
+        const metaTags = hasClassAndDistInTitle
+          ? `<span class="tag muted">${esc(race.track || data.source.course || venue)}</span><span class="tag muted">${race.entries.length} 匹</span>`
+          : `<span class="tag">${esc(race.className)}</span><span class="tag muted">${race.distance} 米</span>`;
         return `<article class="race-card"><div class="race-head"><div class="race-no">${String(race.no).padStart(2, "0")}</div><span class="race-time">${esc(race.time)}</span></div>
-          <h3 class="race-name">${esc(race.name)}</h3><div class="race-meta"><span class="tag">${esc(race.className)}</span><span class="tag muted">${race.distance} 米</span><span class="tag muted">${usingModel ? (isTop3Model ? `${modelShort} 三駒模型` : `${modelShort} 模型齊備`) : `${result.results.length}／${race.entries.length} 匹可分析`}</span></div>
+          <h3 class="race-name">${esc(race.name)}</h3><div class="race-meta">${metaTags}<span class="tag ${usingModel ? "" : "muted"}">${usingModel ? (isTop3Model ? `${modelShort} 三駒模型` : `${modelShort} 模型齊備`) : `${result.results.length}／${race.entries.length} 匹可分析`}</span></div>
           <hr class="card-rule"><div class="mini-list">${topRows.map((row, i) => {
-            const latest = latestMarketQuotes(race);
-            const badge = (label, value) => `<span class="odds-badge"><b>${label}</b>${Number.isFinite(value) ? Number(value).toFixed(2) : "未提供"}</span>`;
+            const badge = (label, value) => `<span class="odds-badge"><b>${label}</b> ${Number.isFinite(value) ? Number(value).toFixed(2) : "—"}</span>`;
             const rankNum = usingModel ? (isTop3Model ? i + 1 : (row.modelRank || i + 1)) : row.item.rank;
             const rightMetric = usingModel && row.modelRow
               ? isTop3Model ? `${(row.modelRow.pTop3 * 100).toFixed(1)}%` : `${(row.modelRow.pWin * 100).toFixed(1)}%`
               : scoreText(row.item.score);
-            return `<div class="mini-row"><span class="rank-pill ${i ? "alt" : ""}">${rankNum}</span><span>${esc(row.name)}<span class="odds-badges">${badge("獨贏", latest[`WIN:${row.no}`]?.quote?.value?.value)}${badge("位置", latest[`PLA:${row.no}`]?.quote?.value?.value)}</span></span><span class="mini-score">${rightMetric}</span></div>`;
+            return `<div class="mini-row"><span class="rank-pill ${i ? "alt" : ""}" title="模型第 ${rankNum} 選">${rankNum}</span><div class="mini-runner"><div class="mini-runner-title"><span class="mini-saddle-no">#${row.no}</span><span class="mini-horse-name">${esc(row.name)}</span></div><div class="odds-badges">${badge("獨贏", latest[`WIN:${row.no}`]?.quote?.value?.value)}${badge("位置", latest[`PLA:${row.no}`]?.quote?.value?.value)}</div></div><span class="mini-score">${rightMetric}</span></div>`;
           }).join("") || '<p class="panel-note">資料不足，未有有效排名。</p>'}</div>
           <a class="card-action" href="#${racePath(race)}">開啟第 ${race.no} 場研究工作台 <span aria-hidden="true">↗</span></a></article>`;
-      }).join("")}</section>`;
+      }).join("")}</section>
+      <details class="panel benchmark-panel benchmark-drawer">
+        <summary class="benchmark-summary">
+          <div class="benchmark-summary-left">
+            <span class="eyebrow">MODEL BENCHMARK</span>
+            <strong>正式冠軍 ${esc(bench.v8.shortLabel)}（LL ${bench.v8.winLogLoss.toFixed(4)}）· 研究模型 ${esc(latestBench.shortLabel)}（三駒全中 ${(latestBench.allThreeRate * 100).toFixed(2)}%）</strong>
+          </div>
+          <span class="tag muted">展開驗證明細 ▾</span>
+        </summary>
+        <div class="benchmark-drawer-body">
+          <div class="panel-head"><div><div class="eyebrow">LATEST MODEL · ${esc(latestBench.shortLabel)} 排位三駒</div><h3>最新模型 ${esc(latestBench.shortLabel)}（每場固定選三匹・不用當場賠率）</h3></div><span class="tag">${esc(latestBench.protocol)}</span></div>
+          <div class="context-strip">${[
+            [`最新模型版本`, `${latestBench.modelVersion} · 研究候選`],
+            [`${latestBench.shortLabel} 主驗證`, `${latestBench.n.toLocaleString("en-US")} 場（11 季）`],
+            [`${latestBench.shortLabel} 三匹全中（不計次序）`, `${latestBench.allThree} 場（${(latestBench.allThreeRate * 100).toFixed(2)}%）`],
+            [`${latestBench.shortLabel} 至少中兩匹`, `${latestBench.atLeastTwo.toLocaleString("en-US")} 場（${(latestBench.atLeastTwoRate * 100).toFixed(2)}%）`],
+            [`${latestBench.shortLabel} 次序全中`, `${latestBench.ordered} 場`],
+            [`對第一版全中`, `${latestBench.round1.allThree} → ${latestBench.allThree}（+${latestBench.deltaAllThree} 場 / +${latestBench.deltaAllThreePp.toFixed(3)}pp，95% CI ${latestBench.ci95AllThreePp[0].toFixed(3)} 至 ${latestBench.ci95AllThreePp[1].toFixed(3)}）`],
+            [`對終盤賠率三匹（僅對照）`, `全中 ${latestBench.marketTop3.allThree} 場 · 至少兩匹 ${latestBench.marketTop3.atLeastTwo.toLocaleString("en-US")} 場`],
+            [`季度方向（全中）`, `${latestBench.seasons.up} 升 / ${latestBench.seasons.same} 同 / ${latestBench.seasons.down} 跌`],
+          ].map(([k, v]) => `<div class="context-item"><span>${k}</span><strong>${esc(v)}</strong></div>`).join("")}</div>
+          <p class="panel-note">${esc(latestBench.caveat)} ${esc(v991StatusText)}</p>
+          <hr class="card-rule">
+          <div class="panel-head"><div><div class="eyebrow">WALK-FORWARD OOS BENCHMARK</div><h3>正式彩池模型驗證摘要（${esc(bench.raceCount)} 場滾動樣本外）</h3></div><span class="tag">${esc(bench.protocol)}</span></div><div class="context-strip">${[
+          [`現行冠軍 ${bench.v8.shortLabel} (跨家族混合)`, `${bench.v8.winLogLoss.toFixed(4)}（${bench.v8.modelVersion}）`],
+          [`${bench.v8.shortLabel} WIN 首選 / 前三`, `${(bench.v8.top1 * 100).toFixed(1)}% / ${(bench.v8.top3 * 100).toFixed(1)}%`],
+          [`${bench.v8.shortLabel} 連贏 Top-6 覆蓋`, `${(bench.v8.qinTop6 * 100).toFixed(2)}%`],
+          [`${bench.v8.shortLabel} WIN 平注 vs 17.5%抽水`, `+${(bench.v8.flatWinTop1LiftVsTakeout * 100).toFixed(2)}%（ROI ${(bench.v8.flatWinTop1Roi * 100).toFixed(2)}%）`],
+          [`${bench.v8.shortLabel} PLA 平注 vs 17.5%抽水`, `+${(bench.v8.flatPlaTop1LiftVsTakeout * 100).toFixed(2)}%`],
+          ["前代 V8.0 / V7 基準", `V8 ${bench.v8Baseline.winLogLoss.toFixed(4)}（p=${bench.v8Baseline.pValueVsV8.toFixed(4)}）· V7 ${bench.v7.winLogLoss.toFixed(4)}`],
+        ].map(([k, v]) => `<div class="context-item"><span>${k}</span><strong>${esc(v)}</strong></div>`).join("")}</div>${legacyDetails}
+        </div>
+      </details>`;
   }
   const customLabel = () => Object.keys(baseWeights).every((k) => customWeights[k] === baseWeights[k]) ? "ranking-v1" : "自訂權重情境";
   function renderOfficialTurf(race) {
@@ -3052,7 +3072,8 @@
     if (state.notice) document.getElementById("live-status").textContent = state.notice;
     document.title = `${race ? `第 ${race.no} 場 · ` : ""}${meetingDate} ${venue} · 谷研`;
     document.getElementById("meeting-meta").textContent = `${venue} · ${data.races.length} 場`;
-    document.getElementById("source-footer").textContent = `資料截點：${data.source.capturedAt} · 來源：${data.source.file}`;
+    const cleanSourceFile = String(data.source.file || "").split(/[\\/]/).pop() || String(data.source.file || "");
+    document.getElementById("source-footer").textContent = `資料截點：${data.source.capturedAt} · 來源：${cleanSourceFile}`;
   }
   root.addEventListener("change", (event) => {
     const race = currentRace(), target = event.target;
