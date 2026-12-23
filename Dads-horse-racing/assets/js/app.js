@@ -1622,9 +1622,39 @@
       </div>
     </div>`;
 
+    const unifiedBannerHtml = (() => {
+      const eng = window.GuayanBettingAdvice;
+      if (!eng) return "";
+      const rawPlan = eng.buildMeetingAdvicePlan({
+        date: meetingDate,
+        meeting: data,
+        v9: window.V8_PROSPECTIVE_REGISTRY?.[meetingDate] || null,
+        v10Shadow: window.V10_SHADOW_REGISTRY?.[meetingDate] || null,
+        v991: window.V991_PROSPECTIVE_REGISTRY?.[meetingDate] || null,
+        context: window.MARKET_CONTEXT?.meetingId === data.source?.meetingId ? window.MARKET_CONTEXT : null,
+        liveAdjust: window.LIVE_ADJUST_REGISTRY?.[meetingDate] || null,
+        oddsFlow: window.ODDS_FLOW_REGISTRY?.[meetingDate] || null,
+        conditionPrep: window.CONDITION_PREP_REGISTRY?.[meetingDate] || null,
+      });
+      const allocPlan = eng.allocateStakes(rawPlan, { totalBudget: 500, mode: "tiered" });
+      const rBets = allocPlan.items.filter((x) => Number(x.raceNo) === Number(race.no));
+      const rWatch = (allocPlan.watchlist || []).filter((x) => Number(x.raceNo) === Number(race.no));
+      const rSum = allocPlan.raceSummaries.find((x) => Number(x.raceNo) === Number(race.no));
+      const cal = allocPlan.calibration || eng.CALIBRATION_V1;
+      const body = rBets.length
+        ? rBets.map((b) => `[${b.poolLabel}] ${b.selectionText} @${b.odds.toFixed(1)}（真實EV +${(b.ev * 100).toFixed(1)}%）→ HK$${b.stakeHkd}`).join(" ｜ ")
+        : `本場觀望（${rSum?.skipReason || "無達標正 EV 馬"}）`;
+      return `<div class="postrace-guide" style="margin-bottom:12px">
+        <strong>全站統一校準摘要（對齊主工作台 · α=${cal.winModelShrinkAlpha.toFixed(2)} · EV≥+${Math.round(cal.minEv * 100)}%）：</strong>
+        <span>${esc(body)}</span>${rWatch.length ? ` · <small>觀察候補 ${rWatch.length} 組 ($0)</small>` : ""}
+        · <a href="workbench.html?meeting=${encodeURIComponent(meetingDate)}">前往主工作台調整預算與勾選 ↗</a>
+      </div>`;
+    })();
+
     return `<section class="panel advice-studio" id="advice-studio" aria-label="投注決策指揮台">
       <div class="advice-studio-inner">
         ${modelHeader}
+        ${unifiedBannerHtml}
         ${heatStrip}
         ${controls}
         ${verdictHtml}

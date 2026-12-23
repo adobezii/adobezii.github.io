@@ -2777,3 +2777,37 @@ html {
   .wb-advice-table td { padding: 3px 0; border: 0; text-align: left !important; }
   .wb-advice-table td::before { content: attr(data-label) "："; font-weight: 700; color: var(--muted, #64748b); margin-right: 4px; }
 }
+
+/* ── 觀察／共振候補區塊與焦點達標徽章 ── */
+.wb-advice-watchlist {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--line, #cbd5e1);
+  background: var(--bg, #f8fafc);
+  font-size: 0.8rem;
+}
+.wb-advice-watchlist summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--ink-soft, #334155);
+}
+.wb-advice-wl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+.wb-advice-wl-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--line-soft, #e5ebf3);
+  font-size: 0.76rem;
+}
+.wb-advice-wl-item small { color: var(--muted, #64748b); margin-left: auto; font-variant-numeric: tabular-nums; }
+.wb-focus-chip.is-advice { border-color: var(--blue, #153156); box-shadow: 0 0 0 1px rgba(21, 49, 86, 0.14); }

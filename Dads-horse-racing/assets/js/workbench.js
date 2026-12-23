@@ -578,8 +578,8 @@
           const pct = plan.maxRaceBudget > 0 ? Math.min(100, Math.round((raceStake / plan.maxRaceBudget) * 100)) : 0;
           const rows = list.map((it) => {
             const oddsTxt = finite(it.odds) ? `${it.odds.toFixed(1)}x` : (it.pendingOddsVerify ? "待開盤" : "—");
-            const edgeTxt = (it.pool === "WIN" || it.pool === "PLA") && finite(it.edge)
-              ? `+${(it.edge * 100).toFixed(1)}%`
+            const edgeTxt = finite(it.ev)
+              ? `EV +${(it.ev * 100).toFixed(1)}%`
               : (it.resonant ? "★共振" : "—");
             const flowChip = it.flowSignal === "steam"
               ? '<span class="wb-flow-chip is-steam">🔥</span>'
@@ -614,8 +614,8 @@
     } else {
       const rowsHtml = visibleItems.length ? visibleItems.map((it) => {
         const oddsTxt = finite(it.odds) ? `${it.odds.toFixed(2)}倍` : (it.pendingOddsVerify ? "待開盤" : "—");
-        const edgeTxt = (it.pool === "WIN" || it.pool === "PLA") && finite(it.edge)
-          ? `+${(it.edge * 100).toFixed(1)}%`
+        const edgeTxt = finite(it.ev)
+          ? `EV +${(it.ev * 100).toFixed(1)}%`
           : (it.resonant ? "★共振" : "—");
         const flowChip = it.flowSignal === "steam"
           ? '<span class="wb-flow-chip is-steam">🔥熱捧</span>'
@@ -642,12 +642,27 @@
       </div>`;
     }
 
+    const cal = plan.calibration || window.GuayanBettingAdvice?.CALIBRATION_V1 || { winModelShrinkAlpha: 0.4, minEv: 0.05, harvillePlaceGamma: 0.95 };
+    const watchList = Array.isArray(plan.watchlist) ? plan.watchlist : [];
+    const watchHtml = watchList.length ? `
+      <details class="wb-advice-watchlist">
+        <summary>觀察／共振候補（尚無即時連贏／位置Q 賠率 · $0 預算 · 共 ${watchList.length} 組）</summary>
+        <div class="wb-advice-wl-grid">${watchList.map((w) => `
+          <div class="wb-advice-wl-item">
+            <strong>R${String(w.raceNo).padStart(2, "0")}</strong>
+            <span class="wb-advice-pool is-${w.pool.toLowerCase()}">${esc(w.poolLabel)}</span>
+            <span>${esc(w.selectionText)}</span>
+            <small>${(w.pModel * 100).toFixed(1)}% · 待開盤核驗 EV</small>
+          </div>`).join("")}
+        </div>
+      </details>` : "";
+
     return `
       <section class="wb-advice-panel" aria-label="全日投注建議總表">
         <div class="wb-advice-head">
           <div>
             <strong>全日投注建議（雙核共識＋Chapman 風控）</strong>
-            <p class="wb-advice-sub">V9 × V10 雙核交集（勝率 ≥8%、賠率 ≤25x、去水優勢 ≥+5%）＋ V10 × V9.9.1 共振；條件切換亮 🔴 欠對應操試自動鎖定 1u。</p>
+            <p class="wb-advice-sub">統一校準口徑：雙核收縮 α=${cal.winModelShrinkAlpha.toFixed(2)} · 雙重正 EV 硬閘門（真實 EV ≥ +${Math.round(cal.minEv * 100)}%、去水 ≥ +3%、0 負 EV 滲漏）· Harville QPL γ=${cal.harvillePlaceGamma.toFixed(2)}；無賠率連贏列為 $0 候補，亮 🔴 欠操試自動鎖定 1u。</p>
           </div>
           <div class="wb-advice-actions">
             <button type="button" class="wb-chip${viewMode === "grouped" ? " is-active" : ""}" data-wb-action="advice-view" data-view="grouped">按場次精簡</button>
@@ -683,25 +698,46 @@
           <div class="wb-advice-kpi"><span>單日停損提醒線 (60%)</span><strong>HK$${plan.stopLossHkd}</strong></div>
           ${hasSettled ? `<div class="wb-advice-kpi is-settled"><span>賽後模擬實績（中 ${ss.wonCount}/${ss.settledCount} 注）</span><strong class="${ss.netProfitHkd >= 0 ? "is-pos" : "is-neg"}">派彩 $${ss.settledReturnHkd} · ${ss.netProfitHkd >= 0 ? "+" : ""}$${ss.netProfitHkd}（ROI ${ss.roiPct >= 0 ? "+" : ""}${ss.roiPct}%）</strong></div>` : ""}
         </div>
-        ${skipRaces.length ? `<div class="wb-advice-skip-strip"><strong>觀望／棄場（${skipRaces.length} 場）：</strong><span>${esc(skipRaces.join("、"))}（無達標去水優勢或共振組合，不強行下單）</span></div>` : ""}
+        ${skipRaces.length ? `<div class="wb-advice-skip-strip"><strong>觀望／棄場（${skipRaces.length} 場）：</strong><span>${esc(skipRaces.join("、"))}（無達標正 EV 馬，不強行下單）</span></div>` : ""}
         ${bodyHtml}
-        <p class="wb-advice-disclaimer" role="note">※ 聲明：此面板為研究模擬與自訂預算分配工具；2,543 場歷史平注回測尚無正回報證據（kelly.js 維持凍結零異動），不構成保證盈利或投注勸誘。</p>
+        ${watchHtml}
+        <p class="wb-advice-disclaimer" role="note">※ 聲明：此面板為研究模擬與自訂預算分配工具；2,543 場歷史校準回測尚未證明穩定正報酬（kelly.js 維持凍結零異動），不構成保證盈利或投注勸誘。</p>
       </section>`;
   }
 
-  function renderFocusStrip() {
-    const items = computeFocusRunners();
+  function renderFocusStrip(existingPlan = null) {
+    const plan = existingPlan || computeBettingAdvice();
+    const unified = (plan && window.GuayanBettingAdvice?.deriveFocusRunners)
+      ? window.GuayanBettingAdvice.deriveFocusRunners(plan, { maxItems: 5 }).map((u) => {
+          const r = raceByNo(u.raceNo);
+          const e = r ? runnerByNo(r, u.horseNo) : null;
+          const post = postraceForRace(u.raceNo);
+          const resultTag = post?.winners?.includes(u.horseNo) ? "🥇頭馬" : (post?.top3?.includes(u.horseNo) ? "入三" : null);
+          return {
+            raceNo: u.raceNo,
+            horseNo: u.horseNo,
+            name: e ? runnerName(e) : u.selectionText,
+            odds: u.odds,
+            reasons: u.reasons,
+            resultTag,
+            fromOfficialAdvice: true,
+          };
+        })
+      : [];
+    const seen = new Set(unified.map((x) => `${x.raceNo}-${x.horseNo}`));
+    const extra = computeFocusRunners().filter((x) => !seen.has(`${x.raceNo}-${x.horseNo}`));
+    const items = [...unified, ...extra].slice(0, 5);
     if (!items.length) return "";
     return `
       <section class="wb-focus-strip" aria-label="今日焦點馬匹">
         <div class="wb-focus-head">
-          <strong>今日焦點訊號</strong>
-          <span>最多顯示 ${items.length} 匹（V9 賠率優勢 ≥ +5% · 新配備 · 賽日異常）</span>
+          <strong>今日焦點訊號（對齊統一校準引擎）</strong>
+          <span>最多顯示 ${items.length} 匹（優先列示正 EV 達標馬 · 其次熱捧／V10 異議首選／新配備）</span>
         </div>
         <div class="wb-focus-items">
           ${items.map((item) => `
-            <button class="wb-focus-chip" type="button" data-wb-action="open-runner" data-race="${item.raceNo}" data-no="${item.horseNo}">
-              <span class="wb-focus-race">R${item.raceNo} · ${item.horseNo}號${item.resultTag ? ` · <b>${esc(item.resultTag)}</b>` : ""}</span>
+            <button class="wb-focus-chip${item.fromOfficialAdvice ? " is-advice" : ""}" type="button" data-wb-action="open-runner" data-race="${item.raceNo}" data-no="${item.horseNo}">
+              <span class="wb-focus-race">R${item.raceNo} · ${item.horseNo}號${item.fromOfficialAdvice ? " · <b>達標</b>" : ""}${item.resultTag ? ` · <b>${esc(item.resultTag)}</b>` : ""}</span>
               <strong>${esc(item.name)}</strong>
               <span class="wb-focus-reason">${esc(item.reasons.join(" · "))}${item.odds ? ` · ${item.odds.toFixed(1)}倍` : ""}</span>
             </button>`).join("")}
@@ -1265,10 +1301,10 @@
       </div>
       ${renderConfirmationPanel()}
       ${renderPostraceScorecard()}
-      ${renderFocusStrip()}
       ${(() => {
         const advicePlan = computeBettingAdvice();
-        return `${renderBettingAdvicePanel(advicePlan)}
+        return `${renderFocusStrip(advicePlan)}
+      ${renderBettingAdvicePanel(advicePlan)}
       ${hasSilks ? "" : `<div class="wb-notice wb-notice-gold"><span aria-hidden="true">ⓘ</span><span><strong>尚未包含綵衣及分段往績。</strong> 可按「取得／匯入馬簿」加入此賽日的 PDF；現有模型三駒保持不變。</span></div>`}
       <section class="wb-race-grid" aria-label="${esc(date)} 全日賽事">
         ${races.map((race, idx) => renderRaceCard(race, idx, advicePlan)).join("")}
@@ -1304,7 +1340,11 @@
         <strong>連贏／位置Q 共振焦點（${state.v10Shadow ? v10Label() : "V9"} × V9.9.1）</strong>
         <div class="wb-qin-list">${qinPairs.map((q) => {
           const hitTag = q.hitQin ? ` · ✓連贏 $${(q.hitQin * 10).toFixed(0)}` : (q.hitQpl ? ` · ✓位置Q $${(q.hitQpl * 10).toFixed(0)}` : "");
-          return `<span class="wb-qin-pill${q.resonant ? " is-resonant" : ""}${q.hitQin || q.hitQpl ? " is-hit" : ""}">#${q.pair[0]}-${q.pair[1]} ${esc(formatPercent(q.pQuinella))}${q.qinOdds ? ` (${q.qinOdds.toFixed(1)}倍)` : ""}${q.resonant ? " ★共振" : ""}${esc(hitTag)}</span>`;
+          const pKey = `${q.pair[0]}-${q.pair[1]}`;
+          const inBet = advicePlan?.items?.some((x) => x.raceNo === Number(race.no) && x.pool === "QIN" && x.horses.join("-") === pKey);
+          const inWatch = advicePlan?.watchlist?.some((x) => x.raceNo === Number(race.no) && x.pool === "QIN" && x.horses.join("-") === pKey);
+          const syncTag = inBet ? " · ✓出擊" : (inWatch ? " · ◎候補" : "");
+          return `<span class="wb-qin-pill${q.resonant ? " is-resonant" : ""}${q.hitQin || q.hitQpl ? " is-hit" : ""}">#${q.pair[0]}-${q.pair[1]} ${esc(formatPercent(q.pQuinella))}${q.qinOdds ? ` (${q.qinOdds.toFixed(1)}倍)` : ""}${q.resonant ? " ★共振" : ""}${esc(syncTag)}${esc(hitTag)}</span>`;
         }).join("")}</div>
       </div>` : "";
     let raceAdviceHtml = "";

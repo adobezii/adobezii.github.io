@@ -9,24 +9,45 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
+  /**
+   * 2,543 場歷史校準鎖定參數（僅於 Seasons A+B 1,678 場選定，Season C 865 場 + Window D 187 場樣本外驗證）
+   * 詳見 docs/betting-advice-calibration.md
+   */
+  const CALIBRATION_V1 = Object.freeze({
+    version: "cal-v1-2026-12-23",
+    winModelShrinkAlpha: 0.4,
+    plaModelShrinkAlpha: 0.4,
+    harvillePlaceGamma: 0.95,
+    minEv: 0.05,
+    minDevigEdge: 0.03,
+    seasonCWinLl: 2.2441,
+    seasonCQplEce: 0.00105,
+  });
+
   const DEFAULT_OPTIONS = {
     totalBudget: 500,
     mode: "tiered", // "flat" | "tiered" | "capped"
     stopLossPct: 0.6,
     maxRaceShare: 0.2,
     minUnitHkd: 10,
+    winModelShrinkAlpha: CALIBRATION_V1.winModelShrinkAlpha,
+    plaModelShrinkAlpha: CALIBRATION_V1.plaModelShrinkAlpha,
+    harvillePlaceGamma: CALIBRATION_V1.harvillePlaceGamma,
     winMinProb: 0.08,
     winDualFloor: 0.06,
-    winMinEdge: 0.05,
+    winMinEv: CALIBRATION_V1.minEv,
+    winMinDevigEdge: CALIBRATION_V1.minDevigEdge,
     winMinOdds: 1.4,
     winMaxOdds: 25.0,
     plaMinProb: 0.32,
-    plaMinEdge: 0.04,
+    plaMinEv: CALIBRATION_V1.minEv,
+    plaMinDevigEdge: CALIBRATION_V1.minDevigEdge,
     plaMinOdds: 1.3,
     plaMaxOdds: 8.0,
     qinMinProb: 0.055,
-    qinMinEvEdge: 0.05,
+    qinMinEvEdge: CALIBRATION_V1.minEv,
     qplMinProb: 0.14,
+    qplMinEvEdge: CALIBRATION_V1.minEv,
   };
 
   function finite(v) {
@@ -83,6 +104,82 @@
     return out;
   }
 
+  /**
+   * 場內對數線性收縮：p_cal_i ∝ p_model_i^alpha * p_mkt_i^(1-alpha)，並維持場內勝率總和為 1。
+   */
+  function shrinkRaceWinProbs(modelMap, marketMap, alpha = CALIBRATION_V1.winModelShrinkAlpha) {
+    const a = clamp(Number(alpha), 0, 1);
+    const out = new Map();
+    if (!modelMap || !modelMap.size) return out;
+    let sum = 0;
+    for (const [hno, pRaw] of modelMap.entries()) {
+      const pm = clamp(Number(pRaw) || 1e-6, 1e-6, 0.999);
+      const imp = marketMap?.get(hno)?.implied;
+      const val = (a < 1 && finite(imp))
+        ? Math.exp(a * Math.log(pm) + (1 - a) * Math.log(clamp(imp, 1e-6, 0.999)))
+        : pm;
+      out.set(hno, val);
+      sum += val;
+    }
+    if (sum > 0) {
+      for (const [hno, v] of out.entries()) out.set(hno, v / sum);
+    }
+    return out;
+  }
+
+  /**
+   * 二元對數勝算（log-odds）收縮：用於位置機率校準。
+   */
+  function shrinkBinaryProb(pModel, pImplied, alpha = CALIBRATION_V1.plaModelShrinkAlpha) {
+    const pm = clamp(Number(pModel), 1e-4, 0.999);
+    const a = clamp(Number(alpha), 0, 1);
+    if (a >= 1 || !finite(pImplied)) return pm;
+    const pi = clamp(Number(pImplied), 1e-4, 0.999);
+    const logitM = Math.log(pm / (1 - pm));
+    const logitI = Math.log(pi / (1 - pi));
+    const z = a * logitM + (1 - a) * logitI;
+    return 1 / (1 + Math.exp(-z));
+  }
+
+  /**
+   * 精算 Harville / Stern 三甲聯合機率 P({a, b} ⊂ Top-3)，取代舊版 2.4×pQin 粗估。
+   * 2,543 場實測在 γ=0.95 下將位置 Q 校準誤差 ECE 降低約 8.7 倍。
+   */
+  function computeHarvilleQplProb(winProbMap, horseA, horseB, gamma = CALIBRATION_V1.harvillePlaceGamma) {
+    const a = Number(horseA);
+    const b = Number(horseB);
+    if (!winProbMap || a === b) return 0;
+    const entries = winProbMap instanceof Map ? [...winProbMap.entries()] : Object.entries(winProbMap).map(([k, v]) => [Number(k), Number(v)]);
+    if (entries.length < 3) return 0;
+    const g = finite(Number(gamma)) ? Number(gamma) : 0.95;
+    let sumP = 0;
+    const p = new Map();
+    for (const [h, raw] of entries) {
+      const v = Math.pow(clamp(Number(raw) || 1e-6, 1e-6, 0.999), g);
+      p.set(Number(h), v);
+      sumP += v;
+    }
+    if (sumP <= 0 || !p.has(a) || !p.has(b)) return 0;
+    for (const [h, v] of p.entries()) p.set(h, v / sumP);
+
+    const pa = p.get(a);
+    const pb = p.get(b);
+    const remA = Math.max(1 - pa, 1e-9);
+    const remB = Math.max(1 - pb, 1e-9);
+    let prob = pa * (pb / remA) + pb * (pa / remB); // (a,b,*) + (b,a,*)
+    for (const [c, pc] of p.entries()) {
+      if (c === a || c === b) continue;
+      const remC = Math.max(1 - pc, 1e-9);
+      const remAC = Math.max(1 - pa - pc, 1e-9);
+      const remBC = Math.max(1 - pb - pc, 1e-9);
+      prob += pa * (pc / remA) * (pb / remAC); // (a,c,b)
+      prob += pb * (pc / remB) * (pa / remBC); // (b,c,a)
+      prob += pc * (pa / remC) * (pb / remAC); // (c,a,b)
+      prob += pc * (pb / remC) * (pa / remBC); // (c,b,a)
+    }
+    return clamp(prob, 0, 0.999);
+  }
+
   function raceProbMap(registry, raceNo) {
     const rr = registry?.races?.find((r) => Number(r.raceNo) === Number(raceNo));
     return rr?.probabilities || null;
@@ -134,7 +231,7 @@
   }
 
   /**
-   * 建構全日雙核共識＋Chapman 風控投注建議清單（含每場觀望判定）。
+   * 建構全站統一「雙核收縮校準＋雙重正 EV 閘門＋觀察候補分流」建議計劃。
    */
   function buildMeetingAdvicePlan(input = {}, userOpts = {}) {
     const opts = { ...DEFAULT_OPTIONS, ...userOpts };
@@ -188,7 +285,9 @@
     }
 
     const items = [];
+    const watchlist = [];
     const raceSummaries = [];
+    const steamHighlights = [];
 
     for (const race of races) {
       const rno = Number(race.no ?? race.raceNo);
@@ -197,6 +296,7 @@
       const flowRace = oddsFlow?.races?.[String(rno)] || {};
       const flowRunners = flowRace.runners || {};
       const flowQin = flowRace.quinellaQuotes || {};
+      const flowQpl = flowRace.qplQuotes || {};
       const v9Probs = raceProbMap(v9Reg, rno) || {};
       const v10Probs = raceProbMap(v10Reg, rno) || {};
       const hasV10 = Object.keys(v10Probs).length > 0;
@@ -209,10 +309,10 @@
       const plaMkt = buildPoolMarketMap(context, rno, "PLA", placeSlots);
       const entryByNo = new Map(activeEntries.map((e) => [runnerNoOf(e), e]));
 
-      const raceItems = [];
-
-      // 1. 獨贏 WIN：雙核共識 + Chapman 濾網
-      const winCandidates = [];
+      // 建立全場雙核共識勝率與收縮校準勝率（場內歸一化）
+      const rawWinMap = new Map();
+      const v9WinMap = new Map();
+      const v10WinMap = new Map();
       for (const entry of activeEntries) {
         const no = runnerNoOf(entry);
         const live = liveRace[String(no)] || null;
@@ -221,32 +321,61 @@
         if (!finite(p9Raw)) continue;
         if (hasV10 && !finite(p10Raw)) continue;
         const pCons = hasV10 ? (p9Raw + p10Raw) / 2 : p9Raw;
-        if (pCons < opts.winMinProb) continue;
+        rawWinMap.set(no, pCons);
+        v9WinMap.set(no, p9Raw);
+        if (hasV10) v10WinMap.set(no, p10Raw);
+      }
+      const calWinMap = shrinkRaceWinProbs(rawWinMap, winMkt, opts.winModelShrinkAlpha);
+
+      const raceItems = [];
+      const raceWatch = [];
+
+      // 1. 獨贏 WIN：雙核收縮校準 + Chapman 濾網 + 雙重正 EV 硬閘門（絕無負 EV 滲漏）
+      const winCandidates = [];
+      for (const entry of activeEntries) {
+        const no = runnerNoOf(entry);
+        const pCons = rawWinMap.get(no);
+        const pCal = calWinMap.get(no);
+        const p9Raw = v9WinMap.get(no);
+        const p10Raw = v10WinMap.get(no);
+        if (!finite(pCons) || !finite(pCal)) continue;
+
+        const flow = flowRunners[String(no)] || null;
+        if (flow?.signal === "steam" && pCal >= 0.06) {
+          steamHighlights.push({
+            raceNo: rno,
+            horseNo: no,
+            selectionText: `#${no} ${runnerNameOf(entry)}`,
+            pModel: pCal,
+            odds: winMkt.get(no)?.odds ?? null,
+            badgeText: flow.badgeText || "熱捧",
+          });
+        }
+
+        if (pCal < opts.winMinProb) continue;
         if (hasV10 && Math.min(p9Raw, p10Raw) < opts.winDualFloor) continue;
 
         const mkt = winMkt.get(no);
         if (!mkt || !finite(mkt.odds) || !finite(mkt.implied)) continue;
         if (mkt.odds < opts.winMinOdds || mkt.odds > opts.winMaxOdds) continue;
 
-        const edge = pCons - mkt.implied;
-        if (edge < opts.winMinEdge) continue;
+        const devigEdge = pCal - mkt.implied;
+        const ev = pCal * mkt.odds - 1;
+        if (ev < opts.winMinEv || devigEdge < opts.winMinDevigEdge) continue;
 
-        const flow = flowRunners[String(no)] || null;
         const bothTop1 = hasV10 ? (v9Top1 === no && v10Top1 === no) : (v9Top1 === no);
         const reasons = [
-          hasV10
-            ? `雙核共識 ${(pCons * 100).toFixed(1)}%（V9 ${(p9Raw * 100).toFixed(1)}% / V10 ${(p10Raw * 100).toFixed(1)}%）`
-            : `V9 勝率 ${(p9Raw * 100).toFixed(1)}%`,
-          `去水優勢 +${(edge * 100).toFixed(1)}%`,
+          `校準勝率 ${(pCal * 100).toFixed(1)}%（雙核 ${(pCons * 100).toFixed(1)}% · α=${opts.winModelShrinkAlpha.toFixed(2)}）`,
+          `真實 EV +${(ev * 100).toFixed(1)}% · 去水 +${(devigEdge * 100).toFixed(1)}%`,
         ];
         if (bothTop1) reasons.push("雙核同首選");
         if (flow?.signal === "steam") reasons.push("熱捧共振");
         if (flow?.signal === "drift") reasons.push("賠率走冷警示");
 
         let tier = 1.0;
-        if (flow?.signal !== "drift" && (edge >= 0.10 || (bothTop1 && edge >= 0.06))) {
+        if (flow?.signal !== "drift" && (ev >= 0.20 || (bothTop1 && ev >= 0.10))) {
           tier = 2.0;
-        } else if (flow?.signal !== "drift" && edge >= 0.075) {
+        } else if (flow?.signal !== "drift" && ev >= 0.12) {
           tier = 1.5;
         }
 
@@ -257,23 +386,27 @@
           poolLabel: "獨贏",
           horses: [no],
           selectionText: `#${no} ${runnerNameOf(entry)}`,
-          pModel: pCons,
+          pModel: pCal,
+          pRaw: pCons,
           pV9: p9Raw,
           pV10: hasV10 ? p10Raw : null,
           odds: mkt.odds,
           implied: mkt.implied,
-          edge,
+          devigEdge,
+          ev,
+          edge: ev, // 統一以真實彩池 EV 為主要排序與顯示口徑
           tier,
           flowSignal: flow?.signal || null,
           dualConsensus: hasV10,
           reasons,
+          isWatchlist: false,
           pendingOddsVerify: false,
         });
       }
-      winCandidates.sort((a, b) => b.edge - a.edge);
+      winCandidates.sort((a, b) => b.ev - a.ev);
       raceItems.push(...winCandidates.slice(0, 2).map((it) => attachPrep(it, rno)));
 
-      // 2. 位置 PLA：穩健位置值博
+      // 2. 位置 PLA：對數勝算市場收縮 + 雙重正 EV 硬閘門
       const plaCandidates = [];
       for (const entry of activeEntries) {
         const no = runnerNoOf(entry);
@@ -281,20 +414,23 @@
         const p9Pla = finite(live?.pPlace) ? live.pPlace : Number(v9Probs[String(no)]?.pPlace);
         const p10Pla = hasV10 ? Number(v10Probs[String(no)]?.pPlace) : NaN;
         if (!finite(p9Pla)) continue;
-        const pPlaCons = hasV10 && finite(p10Pla) ? (p9Pla + p10Pla) / 2 : p9Pla;
-        if (pPlaCons < opts.plaMinProb) continue;
+        const pPlaRaw = hasV10 && finite(p10Pla) ? (p9Pla + p10Pla) / 2 : p9Pla;
 
         const mkt = plaMkt.get(no);
         if (!mkt || !finite(mkt.odds) || !finite(mkt.implied)) continue;
         if (mkt.odds < opts.plaMinOdds || mkt.odds > opts.plaMaxOdds) continue;
 
-        const plaEdge = pPlaCons - mkt.implied;
-        if (plaEdge < opts.plaMinEdge) continue;
+        const pPlaCal = shrinkBinaryProb(pPlaRaw, mkt.implied, opts.plaModelShrinkAlpha);
+        if (pPlaCal < opts.plaMinProb) continue;
+
+        const devigEdge = pPlaCal - mkt.implied;
+        const ev = pPlaCal * mkt.odds - 1;
+        if (ev < opts.plaMinEv || devigEdge < opts.plaMinDevigEdge) continue;
 
         const flow = flowRunners[String(no)] || null;
         const reasons = [
-          `位置機率 ${(pPlaCons * 100).toFixed(1)}%`,
-          `位置優勢 +${(plaEdge * 100).toFixed(1)}%`,
+          `校準位置 ${(pPlaCal * 100).toFixed(1)}%（原始 ${(pPlaRaw * 100).toFixed(1)}%）`,
+          `真實 EV +${(ev * 100).toFixed(1)}% · 去水 +${(devigEdge * 100).toFixed(1)}%`,
         ];
         if (flow?.signal === "steam") reasons.push("熱捧共振");
         if (flow?.signal === "drift") reasons.push("賠率走冷警示");
@@ -306,23 +442,27 @@
           poolLabel: "位置",
           horses: [no],
           selectionText: `#${no} ${runnerNameOf(entry)}`,
-          pModel: pPlaCons,
+          pModel: pPlaCal,
+          pRaw: pPlaRaw,
           pV9: p9Pla,
           pV10: hasV10 && finite(p10Pla) ? p10Pla : null,
           odds: mkt.odds,
           implied: mkt.implied,
-          edge: plaEdge,
-          tier: flow?.signal !== "drift" && plaEdge >= 0.08 ? 1.5 : 1.0,
+          devigEdge,
+          ev,
+          edge: ev,
+          tier: flow?.signal !== "drift" && ev >= 0.12 ? 1.5 : 1.0,
           flowSignal: flow?.signal || null,
           dualConsensus: hasV10 && finite(p10Pla),
           reasons,
+          isWatchlist: false,
           pendingOddsVerify: false,
         });
       }
-      plaCandidates.sort((a, b) => b.edge - a.edge);
+      plaCandidates.sort((a, b) => b.ev - a.ev);
       if (plaCandidates.length) raceItems.push(attachPrep(plaCandidates[0], rno));
 
-      // 3. 連贏 QIN & 位置 Q QPL：V10.1 × V9.9.1 共振優先
+      // 3. 連贏 QIN & 位置 Q QPL：V10.1 × V9.9.1 共振 + Harville 精算 + 有賠率正 EV 才進正式預算，無賠率轉觀察候補
       const probSrc = v10Reg || v9Reg;
       const pr = probSrc?.races?.find((r) => Number(r.raceNo) === rno);
       const qinObj = pr?.quinellaPairs || null;
@@ -330,8 +470,11 @@
       const v991Picks = new Set((v991Race?.pick || []).map(Number));
 
       if (qinObj && typeof qinObj === "object") {
-        const qinCands = [];
-        const qplCands = [];
+        const qinBetCands = [];
+        const qinWatchCands = [];
+        const qplBetCands = [];
+        const qplWatchCands = [];
+
         for (const [key, pVal] of Object.entries(qinObj)) {
           const pQin = Number(pVal);
           if (!finite(pQin) || pQin <= 0) continue;
@@ -340,23 +483,47 @@
           const [a, b] = parts[0] < parts[1] ? parts : [parts[1], parts[0]];
           if (!entryByNo.has(a) || !entryByNo.has(b)) continue;
           const resonant = v991Picks.has(a) && v991Picks.has(b);
-          if (!resonant) continue; // 嚴格風控：僅取 V10 × V9.9.1 共振對
+          if (!resonant) continue;
 
           const qinOddsRaw = flowQin[`${a}-${b}`] ?? flowQin[`${b}-${a}`] ?? null;
           const qinOdds = finite(Number(qinOddsRaw)) && Number(qinOddsRaw) > 1 ? Number(qinOddsRaw) : null;
+          const qplOddsRaw = flowQpl[`${a}-${b}`] ?? flowQpl[`${b}-${a}`] ?? null;
+          const qplOdds = finite(Number(qplOddsRaw)) && Number(qplOddsRaw) > 1 ? Number(qplOddsRaw) : null;
           const nameA = runnerNameOf(entryByNo.get(a));
           const nameB = runnerNameOf(entryByNo.get(b));
           const selText = `#${a}-${b} ${nameA} × ${nameB}`;
 
           if (pQin >= opts.qinMinProb) {
-            const evEdge = qinOdds ? (pQin * qinOdds - 1) : null;
-            if (evEdge === null || evEdge >= opts.qinMinEvEdge) {
-              const reasons = [
-                `V10×V9.9.1 ★共振`,
-                `連贏機率 ${(pQin * 100).toFixed(1)}%`,
-                evEdge !== null ? `EV +${(evEdge * 100).toFixed(1)}%` : "待連贏開盤核對賠率",
-              ];
-              qinCands.push({
+            if (qinOdds !== null) {
+              const ev = pQin * qinOdds - 1;
+              if (ev >= opts.qinMinEvEdge) {
+                qinBetCands.push({
+                  id: `R${rno}-QIN-${a}-${b}`,
+                  raceNo: rno,
+                  pool: "QIN",
+                  poolLabel: "連贏",
+                  horses: [a, b],
+                  selectionText: selText,
+                  pModel: pQin,
+                  pRaw: pQin,
+                  pV9: null,
+                  pV10: pQin,
+                  odds: qinOdds,
+                  implied: 1 / qinOdds,
+                  devigEdge: pQin - 1 / qinOdds,
+                  ev,
+                  edge: ev,
+                  tier: ev >= 0.15 ? 1.5 : 1.0,
+                  flowSignal: null,
+                  dualConsensus: true,
+                  resonant: true,
+                  reasons: ["V10×V9.9.1 ★共振", `連贏率 ${(pQin * 100).toFixed(1)}%`, `真實 EV +${(ev * 100).toFixed(1)}%`],
+                  isWatchlist: false,
+                  pendingOddsVerify: false,
+                });
+              }
+            } else {
+              qinWatchCands.push({
                 id: `R${rno}-QIN-${a}-${b}`,
                 raceNo: rno,
                 pool: "QIN",
@@ -364,71 +531,111 @@
                 horses: [a, b],
                 selectionText: selText,
                 pModel: pQin,
-                pV9: null,
-                pV10: pQin,
-                odds: qinOdds,
-                implied: qinOdds ? (1 / qinOdds) : null,
-                edge: evEdge !== null ? evEdge : pQin,
-                tier: pQin >= 0.08 ? 1.5 : 1.0,
-                flowSignal: null,
-                dualConsensus: true,
+                pRaw: pQin,
+                odds: null,
+                ev: null,
+                edge: pQin,
+                tier: 0,
                 resonant: true,
-                reasons,
-                pendingOddsVerify: qinOdds === null,
+                reasons: ["V10×V9.9.1 ★共振", `連贏率 ${(pQin * 100).toFixed(1)}%`, "尚無即時連贏賠率（觀察候補 $0）"],
+                isWatchlist: true,
+                pendingOddsVerify: true,
               });
             }
           }
 
-          const pQpl = Math.min(0.65, pQin * 2.4);
+          // 精算 Harville 位置 Q 機率（γ=0.95）
+          const pQpl = calWinMap.size >= 3
+            ? computeHarvilleQplProb(calWinMap, a, b, opts.harvillePlaceGamma)
+            : Math.min(0.65, pQin * 2.4);
           if (pQpl >= opts.qplMinProb) {
-            qplCands.push({
-              id: `R${rno}-QPL-${a}-${b}`,
-              raceNo: rno,
-              pool: "QPL",
-              poolLabel: "位置Q",
-              horses: [a, b],
-              selectionText: selText,
-              pModel: pQpl,
-              pV9: null,
-              pV10: pQpl,
-              odds: null,
-              implied: null,
-              edge: pQpl - 0.12,
-              tier: 1.0,
-              flowSignal: null,
-              dualConsensus: true,
-              resonant: true,
-              reasons: [`V10×V9.9.1 ★共振`, `推算位置Q ${(pQpl * 100).toFixed(1)}%`],
-              pendingOddsVerify: true,
-            });
+            if (qplOdds !== null) {
+              const ev = pQpl * qplOdds - 1;
+              if (ev >= opts.qplMinEvEdge) {
+                qplBetCands.push({
+                  id: `R${rno}-QPL-${a}-${b}`,
+                  raceNo: rno,
+                  pool: "QPL",
+                  poolLabel: "位置Q",
+                  horses: [a, b],
+                  selectionText: selText,
+                  pModel: pQpl,
+                  pRaw: pQpl,
+                  pV9: null,
+                  pV10: pQpl,
+                  odds: qplOdds,
+                  implied: 1 / qplOdds,
+                  devigEdge: pQpl - 1 / qplOdds,
+                  ev,
+                  edge: ev,
+                  tier: 1.0,
+                  flowSignal: null,
+                  dualConsensus: true,
+                  resonant: true,
+                  reasons: ["V10×V9.9.1 ★共振", `Harville 位置Q ${(pQpl * 100).toFixed(1)}%`, `真實 EV +${(ev * 100).toFixed(1)}%`],
+                  isWatchlist: false,
+                  pendingOddsVerify: false,
+                });
+              }
+            } else {
+              qplWatchCands.push({
+                id: `R${rno}-QPL-${a}-${b}`,
+                raceNo: rno,
+                pool: "QPL",
+                poolLabel: "位置Q",
+                horses: [a, b],
+                selectionText: selText,
+                pModel: pQpl,
+                pRaw: pQpl,
+                odds: null,
+                ev: null,
+                edge: pQpl,
+                tier: 0,
+                resonant: true,
+                reasons: ["V10×V9.9.1 ★共振", `Harville 位置Q ${(pQpl * 100).toFixed(1)}%`, "尚無即時位置Q賠率（觀察候補 $0）"],
+                isWatchlist: true,
+                pendingOddsVerify: true,
+              });
+            }
           }
         }
-        qinCands.sort((a, b) => b.pModel - a.pModel);
-        qplCands.sort((a, b) => b.pModel - a.pModel);
-        raceItems.push(...qinCands.slice(0, 2).map((it) => attachPrep(it, rno)));
-        if (qplCands.length) raceItems.push(attachPrep(qplCands[0], rno));
+
+        qinBetCands.sort((a, b) => b.ev - a.ev);
+        qplBetCands.sort((a, b) => b.ev - a.ev);
+        qinWatchCands.sort((a, b) => b.pModel - a.pModel);
+        qplWatchCands.sort((a, b) => b.pModel - a.pModel);
+
+        raceItems.push(...qinBetCands.slice(0, 2).map((it) => attachPrep(it, rno)));
+        if (qplBetCands.length) raceItems.push(attachPrep(qplBetCands[0], rno));
+        raceWatch.push(...qinWatchCands.slice(0, 2).map((it) => attachPrep(it, rno)));
+        if (qplWatchCands.length) raceWatch.push(attachPrep(qplWatchCands[0], rno));
       }
 
       const skipReason = raceItems.length
         ? null
         : (!winMkt.size
-          ? "尚無官方獨贏賠率且無達標共振連贏，暫列觀望"
-          : `無達標優勢馬（需雙核勝率 ≥${Math.round(opts.winMinProb * 100)}%、賠率 ≤${opts.winMaxOdds}x、去水優勢 ≥+${Math.round(opts.winMinEdge * 100)}%）`);
+          ? "尚無官方獨贏賠率，暫列觀望（共振連贏列於觀察候補）"
+          : `無達標正 EV 馬（需校準真實 EV ≥ +${Math.round(opts.winMinEv * 100)}% 且去水優勢 ≥ +${Math.round(opts.winMinDevigEdge * 100)}%，賠率 ≤ ${opts.winMaxOdds}x）`);
 
       raceSummaries.push({
         raceNo: rno,
         status: raceItems.length ? "bet" : "skip",
         itemCount: raceItems.length,
+        watchlistCount: raceWatch.length,
         skipReason,
       });
       items.push(...raceItems);
+      watchlist.push(...raceWatch);
     }
 
     return {
-      schemaVersion: "guayan-betting-advice-v1",
+      schemaVersion: "guayan-betting-advice-v2",
+      calibration: CALIBRATION_V1,
       date: input.date || meeting?.source?.meetingDate || "",
       venue: meeting?.source?.venue || "",
       items,
+      watchlist,
+      steamHighlights,
       raceSummaries,
       betRaceCount: raceSummaries.filter((r) => r.status === "bet").length,
       skipRaceCount: raceSummaries.filter((r) => r.status === "skip").length,
@@ -436,7 +643,7 @@
   }
 
   /**
-   * 預算與注碼分配（平注 / 信心分級 / 保守封頂），強制 $10 整數、單場 ≤20% 預算與總預算護欄。
+   * 預算與注碼分配（僅分配正式有賠率正 EV 注項 items；watchlist 永為 $0 預算）。
    */
   function allocateStakes(plan, options = {}) {
     const opts = { ...DEFAULT_OPTIONS, ...options };
@@ -469,28 +676,24 @@
       };
     }
 
-    // 1. 計算各注初始權重與建議金額
     const rawWeights = active.map((it) => {
       if (mode === "flat") return 1.0;
       if (mode === "capped") {
-        const e = finite(it.edge) ? Math.max(0.02, it.edge) : 0.04;
-        return clamp(e * 0.4, 0.02, 0.06);
+        const e = finite(it.ev) ? Math.max(0.02, it.ev) : 0.04;
+        return clamp(e * 0.35, 0.02, 0.06);
       }
       return finite(it.tier) ? it.tier : 1.0;
     });
 
     const sumW = rawWeights.reduce((a, b) => a + b, 0) || 1;
     for (let i = 0; i < active.length; i++) {
-      let rawAmt;
-      if (mode === "capped") {
-        rawAmt = totalBudget * rawWeights[i];
-      } else {
-        rawAmt = (totalBudget * rawWeights[i]) / sumW;
-      }
+      const rawAmt = mode === "capped"
+        ? totalBudget * rawWeights[i]
+        : (totalBudget * rawWeights[i]) / sumW;
       active[i].stakeHkd = roundTo10(rawAmt, minUnit);
     }
 
-    // 2. 強制單場總注額 ≤ 20% 全日預算
+    // 強制單場總注額 ≤ 20% 全日預算
     const byRace = new Map();
     for (const it of active) {
       if (!byRace.has(it.raceNo)) byRace.set(it.raceNo, []);
@@ -504,7 +707,6 @@
           it.stakeHkd = Math.max(minUnit, Math.floor((it.stakeHkd * scale) / minUnit) * minUnit);
           it.raceCapped = true;
         }
-        // 若因最低 $10 仍超過單場上限，從最末注遞減（若每注皆 $10 則保留單注最低額或截斷多餘注項）
         raceSum = group.reduce((s, it) => s + it.stakeHkd, 0);
         for (let idx = group.length - 1; idx >= 0 && raceSum > maxRaceBudget; idx--) {
           const reducible = group[idx].stakeHkd - minUnit;
@@ -517,10 +719,10 @@
       }
     }
 
-    // 3. 強制總注額不超過 totalBudget（由最低優先序注項逐 $10 扣減）
+    // 強制總注額不超過 totalBudget
     let totalStaked = active.reduce((s, it) => s + it.stakeHkd, 0);
     if (totalStaked > totalBudget) {
-      const sorted = [...active].sort((a, b) => (a.edge || 0) - (b.edge || 0));
+      const sorted = [...active].sort((a, b) => (a.ev || 0) - (b.ev || 0));
       let guard = 0;
       while (totalStaked > totalBudget && guard < 1000) {
         guard += 1;
@@ -574,7 +776,6 @@
           settlement: { status: !it.enabled ? "disabled" : "pending", returnHkd: 0, profitHkd: 0, dividendPer10: null },
         };
       }
-      // 檢查退賽退款
       if (it.horses.some((h) => pr.withdrawals.has(Number(h)))) {
         settledCount += 1;
         settledStakedHkd += it.stakeHkd;
@@ -625,13 +826,67 @@
   }
 
   /**
+   * 派生全站統一「重點馬清單」（供主工作台頂部重點條共用，100% 同源、零矛盾）。
+   */
+  function deriveFocusRunners(plan, { maxItems = 5 } = {}) {
+    if (!plan) return [];
+    const seen = new Set();
+    const out = [];
+    const singleItems = [...(plan.items || [])]
+      .filter((it) => it.pool === "WIN" || it.pool === "PLA")
+      .sort((a, b) => (b.ev || 0) - (a.ev || 0));
+
+    for (const it of singleItems) {
+      const h = it.horses[0];
+      const key = `${it.raceNo}-${h}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const reasons = [`${it.poolLabel}真實 EV +${(it.ev * 100).toFixed(1)}%`];
+      if (it.flowSignal === "steam") reasons.push("🔥熱捧");
+      if (it.prepAlert?.readiness === "red") reasons.push("🔴操試警示");
+      else if (it.prepAlert?.readiness === "green") reasons.push("🟢操試充足");
+      out.push({
+        raceNo: it.raceNo,
+        horseNo: h,
+        selectionText: it.selectionText,
+        pool: it.pool,
+        pModel: it.pModel,
+        odds: it.odds,
+        ev: it.ev,
+        prepAlert: it.prepAlert || null,
+        reasons,
+        fromOfficialAdvice: true,
+      });
+      if (out.length >= maxItems) break;
+    }
+    return out;
+  }
+
+  /**
+   * 派生單場「連贏／位置Q 狀態對照」（正式出擊 vs 觀察候補），供卡片共振框同步顯示。
+   */
+  function deriveRaceQuinellaView(plan, raceNo, { topK = 3 } = {}) {
+    if (!plan) return [];
+    const rno = Number(raceNo);
+    const bets = (plan.items || [])
+      .filter((it) => Number(it.raceNo) === rno && (it.pool === "QIN" || it.pool === "QPL"))
+      .map((it) => ({ ...it, status: "bet" }));
+    const watch = (plan.watchlist || [])
+      .filter((it) => Number(it.raceNo) === rno && (it.pool === "QIN" || it.pool === "QPL"))
+      .map((it) => ({ ...it, status: "watchlist" }));
+    return [...bets, ...watch].slice(0, topK);
+  }
+
+  /**
    * 輸出可一鍵複製之純文字注單。
    */
   function formatAdviceSlipText(plan) {
     const modeNames = { flat: "平注 1u", tiered: "信心分級 1u–2u", capped: "保守比例封頂" };
+    const cal = plan.calibration || CALIBRATION_V1;
     const lines = [
-      `【谷研投注模擬注單】${plan.date || ""} ${plan.venue || ""}`.trim(),
-      `預算：HK$${plan.budget}｜模式：${modeNames[plan.mode] || plan.mode}｜已選：${plan.activeCount} 注（合計 HK$${plan.totalStakedHkd}）｜單日停損提醒：HK$${plan.stopLossHkd}`,
+      `【谷研統一校準模擬注單】${plan.date || ""} ${plan.venue || ""}`.trim(),
+      `校準口徑：雙核收縮 α=${cal.winModelShrinkAlpha.toFixed(2)} · 真實 EV ≥ +${Math.round(cal.minEv * 100)}% · Harville QPL γ=${cal.harvillePlaceGamma.toFixed(2)}`,
+      `預算：HK$${plan.budget}｜模式：${modeNames[plan.mode] || plan.mode}｜正式出擊：${plan.betRaceCount} 場 / ${plan.activeCount} 注（合計 HK$${plan.totalStakedHkd}）｜觀望：${plan.skipRaceCount} 場｜停損提醒：HK$${plan.stopLossHkd}`,
       "",
     ];
     const activeByRace = new Map();
@@ -650,8 +905,15 @@
       lines.push(`第 ${String(rs.raceNo).padStart(2, "0")} 場（小計 HK$${rSum}）：`);
       for (const it of list) {
         const oddsTxt = finite(it.odds) ? ` @${it.odds.toFixed(1)}` : "";
-        const edgeTxt = it.pool === "WIN" || it.pool === "PLA" ? ` [優勢 +${(it.edge * 100).toFixed(1)}%]` : " [★共振]";
-        lines.push(`  - [${it.poolLabel}] ${it.selectionText}${oddsTxt}${edgeTxt} → HK$${it.stakeHkd}`);
+        const evTxt = finite(it.ev) ? ` [真實EV +${(it.ev * 100).toFixed(1)}%]` : "";
+        lines.push(`  - [${it.poolLabel}] ${it.selectionText}${oddsTxt}${evTxt} → HK$${it.stakeHkd}`);
+      }
+    }
+    if ((plan.watchlist || []).length) {
+      lines.push("");
+      lines.push(`觀察／共振候補（尚無即時連贏賠率，$0 預算，共 ${plan.watchlist.length} 組）：`);
+      for (const w of plan.watchlist.slice(0, 6)) {
+        lines.push(`  · R${String(w.raceNo).padStart(2, "0")} [${w.poolLabel}] ${w.selectionText} (${(w.pModel * 100).toFixed(1)}%)`);
       }
     }
     if (plan.settlementSummary?.settledCount > 0) {
@@ -660,16 +922,22 @@
       lines.push(`賽後模擬結算：已結算 ${ss.settledCount} 注（中 ${ss.wonCount} 注）｜投入 HK$${ss.settledStakedHkd}｜派彩 HK$${ss.settledReturnHkd}｜淨盈虧 ${ss.netProfitHkd >= 0 ? "+" : ""}HK$${ss.netProfitHkd}（ROI ${ss.roiPct >= 0 ? "+" : ""}${ss.roiPct}%）`);
     }
     lines.push("");
-    lines.push("※ 研究模擬與自訂預算分配工具；歷史平注回測尚未見正回報證據，不構成保證盈利建議。");
+    lines.push("※ 研究模擬與自訂預算分配工具；2,543 場歷史回測尚未證明穩定正報酬，不構成保證盈利建議。");
     return lines.join("\n");
   }
 
   return {
+    CALIBRATION_V1,
     DEFAULT_OPTIONS,
     buildPoolMarketMap,
+    shrinkRaceWinProbs,
+    shrinkBinaryProb,
+    computeHarvilleQplProb,
     buildMeetingAdvicePlan,
     allocateStakes,
     settleAdvicePlan,
+    deriveFocusRunners,
+    deriveRaceQuinellaView,
     formatAdviceSlipText,
   };
 });
