@@ -1,4 +1,3 @@
-/* Generated from data/meetings-manifest.json. Do not edit manually. */
 window.MEETINGS_MANIFEST = {
   "schemaVersion": "meetings-manifest-v1",
   "meetings": [
@@ -122,12 +121,12 @@ window.MEETINGS_MANIFEST = {
       "firstRaceEventAt": "2026-12-26T12:30:00+08:00",
       "serviceEnabled": false,
       "importEnabled": true,
-      "hasPostrace": false,
+      "hasPostrace": true,
       "hasContext": true,
       "hasSheet": false,
       "hasV7Prospective": false,
-      "hasV8Prospective": false,
-      "hasV991Prospective": false,
+      "hasV8Prospective": true,
+      "hasV991Prospective": true,
       "hasOfficialGear": false
     }
   ]

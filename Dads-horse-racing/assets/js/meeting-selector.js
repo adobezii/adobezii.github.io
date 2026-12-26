@@ -91,6 +91,9 @@
       }
       if (meta.hasContext) {
         try {
+          await loadScript(`assets/data/pool-signals-${date}.js`);
+        } catch { /* Optional research-only snapshots. */ }
+        try {
           await loadScript(`assets/data/context-${date}.js`);
         } catch { /* Optional local odds/weather context for this meeting. */ }
       }

@@ -27,6 +27,7 @@
     v10Shadow: null,
     liveAdjust: null,
     oddsFlow: null,
+    poolSignals: null,
     conditionPrep: null,
     postrace: null,
     context: null,
@@ -56,6 +57,8 @@
   let dbPromise = null;
   let modelCache = new Map();
   let lastFocus = null;
+  let meetingLoadSequence = 0;
+  let poolPanelHandle = null;
 
   function esc(value) {
     return String(value ?? "").replace(/[&<>"']/g, (char) => ({
@@ -1124,14 +1127,20 @@
   }
 
   async function loadMeeting(date) {
+    const loadSequence = ++meetingLoadSequence;
     state.lastError = null;
     renderLoading("正在整理馬簿資料…");
     modelCache = new Map();
+    delete window.POOL_SIGNALS_REGISTRY?.[date];
+    await optionalScript(`assets/data/pool-signals-${date}.js`);
+    if (loadSequence !== meetingLoadSequence) return;
     const imported = await getImported(date);
+    if (loadSequence !== meetingLoadSequence) return;
     if (imported) {
       state.date = date;
       state.meeting = normalizeImportedMeeting(imported.meeting);
       state.officialGear = null;
+      state.poolSignals = window.POOL_SIGNALS_REGISTRY?.[date] || null;
       state.racebook = imported.racebook || null;
       state.sourceKind = "imported";
       const route = routeFromHash();
@@ -1177,6 +1186,7 @@
     delete window.CONDITION_PREP_REGISTRY?.[date];
     await optionalScript(`assets/data/condition-prep-${date}.js`);
     await optionalScript(`assets/data/postrace-${date}.js`);
+    if (loadSequence !== meetingLoadSequence) return;
     state.date = date;
     state.meeting = meeting;
     state.racebook = window.RACEBOOK_REGISTRY?.[date] || null;
@@ -1185,6 +1195,7 @@
     state.v10Shadow = window.V10_SHADOW_REGISTRY?.[date] || null;
     state.liveAdjust = window.LIVE_ADJUST_REGISTRY?.[date] || null;
     state.oddsFlow = window.ODDS_FLOW_REGISTRY?.[date] || null;
+    state.poolSignals = window.POOL_SIGNALS_REGISTRY?.[date] || null;
     state.conditionPrep = window.CONDITION_PREP_REGISTRY?.[date] || null;
     state.postrace = window.POSTRACE_DATA?.date === date ? window.POSTRACE_DATA : null;
     state.context = window.MARKET_CONTEXT?.meetingId === meeting.source?.meetingId ? window.MARKET_CONTEXT : null;
@@ -1210,6 +1221,8 @@
 
   function renderLoading(message) {
     if (!main) return;
+    poolPanelHandle?.dispose?.();
+    poolPanelHandle = null;
     main.innerHTML = `<div class="wb-loading" role="status"><span class="wb-spinner" aria-hidden="true"></span><p>${esc(message)}</p></div>`;
   }
 
@@ -1473,6 +1486,7 @@
         </div>
         <span class="wb-compare-count">已選 ${state.compare.length}／${MAX_COMPARE} 匹比較</span>
       </div>
+      <div data-pool-panel></div>
       ${state.raceMode === "cards" ? renderRunnerCards(race, visible) : renderRunnerTable(race, visible)}
       <div class="wb-compare-floating"${state.compare.length ? "" : " hidden"}>
         <span>已選 ${state.compare.length} 匹馬</span>
@@ -1907,10 +1921,30 @@
 
   function render() {
     if (!state.meeting) return;
+    poolPanelHandle?.dispose?.();
+    poolPanelHandle = null;
     if (state.view === "race") renderRace(state.raceNo);
     else if (state.view === "compare") renderCompare(state.raceNo);
     else if (state.view === "market") renderMarketView();
     else overview();
+    if (state.view === "race" && window.PoolPanel) {
+      const race = raceByNo(state.raceNo);
+      const host = main.querySelector("[data-pool-panel]");
+      if (race && host) {
+        poolPanelHandle = window.PoolPanel.mount(host, {
+          date: state.date,
+          meetingId: state.meeting?.source?.meetingId,
+          raceNo: race.no,
+          race,
+          poolSignals: state.poolSignals,
+          poll: true,
+          horseName: (no) => {
+            const entry = race.entries.find((item) => runnerNumber(item) === Number(no));
+            return entry ? runnerName(entry) : "";
+          },
+        });
+      }
+    }
     syncNavCurrent();
     updateDocumentTitle();
   }

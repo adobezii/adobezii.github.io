@@ -63,6 +63,8 @@
       status: null, versionHash: "", busy: false, polling: false, timerId: null,
       includeQin: true, pushPages: false, going: "", error: "", lastAlert: "",
     },
+    poolSignals: window.POOL_SIGNALS_REGISTRY?.[meetingDate] || null,
+    poolPanelHandle: null,
   };
   const esc = (x) => String(x ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const scoreText = (x) => Number.isFinite(x) ? x.toFixed(1) : "—";
@@ -360,7 +362,7 @@
     const wSnaps = Array.isArray(window.WEATHER_CONTEXT?.snapshots) ? window.WEATHER_CONTEXT.snapshots : [];
     const mLast = mSnaps.length ? (mSnaps[mSnaps.length - 1]?.asOf || "") : "";
     const wLast = wSnaps.length ? (wSnaps[wSnaps.length - 1]?.asOf || "") : "";
-    return `${mSnaps.length}:${mLast}|${wSnaps.length}:${wLast}`;
+    return `${mSnaps.length}:${mLast}:${window.MARKET_CONTEXT?.importedAt || ""}|${wSnaps.length}:${wLast}`;
   }
   function autoWatchPillText(status = state.autoWatch.status) {
     if (!importEligible) return "";
@@ -368,19 +370,28 @@
     if (state.autoWatch.busy) return "⏳ 切換追盤中…";
     if (status?.running) {
       const next = Number.isFinite(status.nextIntervalSec) ? ` · ${status.nextIntervalSec}s` : "";
-      return `🟢 追盤中${next}`;
+      const race = status.races?.[0];
+      const due = Object.values(race?.poolStatus || {}).filter((s) => s !== "not_due");
+      const coverage = due.length ? ` · R${race.raceNo} ${due.filter((s) => s === "available").length}/${due.length} 池` : "";
+      return `🟢 追盤中${coverage}${next}`;
     }
     if (status?.state === "finished") return "✅ 今日賽程完結";
     return "🔄 開啟自動追盤";
+  }
+  function autoWatchDescription(status) {
+    if (!status?.running) return "獨贏、位置、連贏、位置 Q、二重彩；每場開跑前 30 分鐘加單 T、三重彩";
+    const race = status.races?.[0];
+    const labels = { not_due: "未到時間", available: "有報價", unavailable: "無報價", fetch_error: "查詢失敗", no_template: "缺查詢樣板", invalid_time: "時間無效", wrong_race: "場次不符", cutoff: "已截止" };
+    const detail = Object.entries(race?.poolStatus || {}).map(([type, s]) =>
+      `${type} ${s === "available" ? `${race[type.toLowerCase()]} 組` : labels[s] || s}`);
+    return detail.length ? `第 ${race.raceNo} 場：${detail.join("，")}` : "等待首輪報價";
   }
   function renderAutoWatchPill() {
     if (!importEligible || !localImportMode()) return "";
     const status = state.autoWatch.status;
     const running = Boolean(status?.running);
-    const title = running
-      ? `正在以動態頻率追蹤 WIN + PLA${status?.includeQin === false ? "" : " + QIN"} 與天氣；點擊停止`
-      : "啟動本機動態頻率自動追盤（WIN + PLA + QIN 賠率＋HKO 天氣零重整熱更新）";
-    return `<button type="button" class="auto-watch-pill ${running ? "running" : ""}" data-action="toggle-auto-watch" data-auto-watch-pill title="${esc(title)}" aria-pressed="${running}">${esc(autoWatchPillText(status))}</button>`;
+    const description = esc(autoWatchDescription(status));
+    return `<button type="button" class="auto-watch-pill ${running ? "running" : ""}" data-action="toggle-auto-watch" data-auto-watch-pill title="${description}" aria-description="${description}" aria-pressed="${running}">${esc(autoWatchPillText(status))}</button>`;
   }
   function syncAutoWatchDomInPlace() {
     if (typeof document.querySelectorAll === "function") {
@@ -388,6 +399,8 @@
         const running = Boolean(state.autoWatch.status?.running);
         pill.classList.toggle("running", running);
         pill.setAttribute("aria-pressed", String(running));
+        pill.title = autoWatchDescription(state.autoWatch.status);
+        pill.setAttribute("aria-description", pill.title);
         pill.textContent = autoWatchPillText(state.autoWatch.status);
       }
     }
@@ -414,6 +427,11 @@
     if (!payload) return false;
     if (payload.meetingId && payload.meetingId !== meetingId) return false;
     const before = contextDigest();
+    const incomingPoolSignals = payload.poolSignals;
+    const poolSignalsChanged = incomingPoolSignals?.schemaVersion === "pool-signals-v1"
+      && incomingPoolSignals.meetingId === meetingId
+      && incomingPoolSignals.version !== state.poolSignals?.version;
+    if (poolSignalsChanged) state.poolSignals = incomingPoolSignals;
     if (payload.versionHash) state.autoWatch.versionHash = payload.versionHash;
     if (payload.watchStatus) {
       state.autoWatch.status = payload.watchStatus;
@@ -442,6 +460,7 @@
         notify("即時賠率與天氣已自動熱更新（無需重整頁面）。");
       }
     } else {
+      if (poolSignalsChanged) state.poolPanelHandle?.update?.(incomingPoolSignals);
       syncAutoWatchDomInPlace();
     }
     return dataChanged;
@@ -534,7 +553,7 @@
         await pollLiveContextOnce();
         scheduleAutoWatchPoll();
         if (!state.autoWatch.lastAlert || state.autoWatch.lastAlert === prevAlert) {
-          notify(`已啟動自動追盤（動態頻率 · WIN + PLA${state.autoWatch.includeQin ? " + QIN" : ""}${state.autoWatch.pushPages ? " · 含 GitHub Pages 節流推盤" : ""}）。`);
+          notify(`已啟動自動追盤（${state.autoWatch.includeQin ? autoWatchDescription(null) : "獨贏、位置"}${state.autoWatch.pushPages ? " · 含 GitHub Pages 節流推盤" : ""}）。`);
         }
       }
       state.autoWatch.busy = false;
@@ -1934,6 +1953,7 @@
         ${storageRestricted ? `<div class="notice">本瀏覽器限制離線本地儲存，跑法覆核僅暫存本次分頁；離線前請務必點擊上方「匯出人工跑法覆核包 JSON」。</div>` : ""}
       </div></aside></div>
       ${renderBettingAdvice(race)}
+      <div data-pool-panel></div>
       ${renderAnalysisDeck(race, analysis)}
       <p class="footnote">${data.source.status === "public_racecard_html_imported"
         ? `來源：香港賽馬會公開排位表 HTML 本機快取（第 ${esc(race.no)} 場）；未含逐仗分段及晨操明細。`
@@ -2449,18 +2469,16 @@
     const snapshots = Array.isArray(marketContext().snapshots) ? marketContext().snapshots : [];
     const latest = {};
     const runners = new Set(race.entries.map((entry) => entry.no));
-    const keys = [
-      ...race.entries.flatMap((entry) => [["WIN", `horse-${entry.no}`], ["PLA", `horse-${entry.no}`]]),
-      ...snapshots.flatMap((snapshot) => validComboSnapshot(snapshot, runners) ? [[snapshot.pool, snapshot.selectionKey]] : []),
-    ];
-    for (const [pool, key] of keys) {
-      const rows = snapshots
-        .filter((snapshot) => snapshot.meetingId === meetingId && snapshot.raceNo === race.no
-          && snapshot.pool === pool && snapshot.selectionKey === key
-          && window.MarketHeatEngine?.validateSnapshot(snapshot, { meetingId, raceNo: race.no, pool }).ok
-          && Number(snapshot.quote?.value?.value) > 1)
-        .sort((a, b) => Date.parse(b.asOf) - Date.parse(a.asOf));
-      if (rows[0]) latest[`${pool}:${["WIN", "PLA"].includes(pool) ? key.slice(6) : key}`] = rows[0];
+    const singles = new Set(race.entries.map((entry) => `horse-${entry.no}`));
+    for (const snapshot of snapshots) {
+      if (snapshot.meetingId !== meetingId || snapshot.raceNo !== race.no) continue;
+      const { pool, selectionKey } = snapshot;
+      const single = pool === "WIN" || pool === "PLA";
+      if (single ? !singles.has(selectionKey) : !validComboSnapshot(snapshot, runners)) continue;
+      if (!(Number(snapshot.quote?.value?.value) > 1)
+        || !window.MarketHeatEngine?.validateSnapshot(snapshot, { meetingId, raceNo: race.no, pool }).ok) continue;
+      const key = `${pool}:${single ? selectionKey.slice(6) : selectionKey}`;
+      if (!latest[key] || Date.parse(snapshot.asOf) > Date.parse(latest[key].asOf)) latest[key] = snapshot;
     }
     return latest;
   }
@@ -3096,7 +3114,23 @@
     else if (r.path === "/research/review") content = renderReview();
     else content = invalid("這個連結不存在，已顯示賽日總覽。");
     const focusId = state.focusAfterRender || document.activeElement?.id;
+    state.poolPanelHandle?.dispose?.();
+    state.poolPanelHandle = null;
     root.innerHTML = nav() + retrospectiveBanner() + content;
+    if (race && window.PoolPanel) {
+      const panel = root.querySelector("[data-pool-panel]");
+      state.poolPanelHandle = window.PoolPanel.mount(panel, {
+        date: meetingDate,
+        meetingId,
+        raceNo: race.no,
+        race,
+        poolSignals: state.poolSignals,
+        horseName: (no) => {
+          const entry = race.entries.find((item) => Number(item.no) === Number(no));
+          return entry ? engine.fact(entry, "name") : "";
+        },
+      });
+    }
     if (focusId) document.getElementById(focusId)?.focus();
     state.focusAfterRender = "";
     if (state.notice) document.getElementById("live-status").textContent = state.notice;
