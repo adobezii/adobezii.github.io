@@ -2810,4 +2810,71 @@ html {
   font-size: 0.76rem;
 }
 .wb-advice-wl-item small { color: var(--muted, #64748b); margin-left: auto; font-variant-numeric: tabular-nums; }
+.wb-advice-wl-item.is-drift { border-color: rgba(14, 116, 144, 0.28); background: rgba(14, 116, 144, 0.04); }
 .wb-focus-chip.is-advice { border-color: var(--blue, #153156); box-shadow: 0 0 0 1px rgba(21, 49, 86, 0.14); }
+
+/* ── cal-v2 對齊徽章、Kelly 封頂與單場詳情建議卡 ── */
+.wb-kelly-tag {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  background: rgba(21, 49, 86, 0.1);
+  color: var(--blue, #153156);
+  white-space: nowrap;
+}
+.wb-advice-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.wb-advice-status.is-bet { background: rgba(19, 115, 51, 0.14); color: #137333; }
+.wb-advice-status.is-drift { background: rgba(14, 116, 144, 0.14); color: #0e7490; }
+.wb-advice-status.is-capped { background: rgba(180, 83, 9, 0.14); color: #9a3412; }
+.wb-advice-status.is-skip { background: rgba(100, 116, 139, 0.1); color: var(--muted, #64748b); }
+.wb-runner-advice-badges { display: inline-flex; gap: 4px; flex-wrap: wrap; margin-left: 4px; vertical-align: middle; }
+.wb-race-advice-card {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line, #dbe3ee);
+  background: var(--bg, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wb-race-advice-card.is-bet {
+  border-color: rgba(21, 49, 86, 0.25);
+  background: rgba(21, 49, 86, 0.04);
+}
+.wb-race-advice-card.is-skip {
+  border-style: dashed;
+}
+.wb-race-advice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+}
+.wb-race-advice-head span {
+  font-size: 0.78rem;
+  color: var(--muted, #64748b);
+  font-variant-numeric: tabular-nums;
+}
+.wb-race-advice-reason {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted, #5c6b7c);
+}
+.wb-race-advice-watch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

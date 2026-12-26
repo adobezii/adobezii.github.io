@@ -1030,6 +1030,7 @@
 
   /**
    * 派生全站統一「重點馬清單」（供主工作台頂部重點條共用，100% 同源、零矛盾）。
+   * 優先列示正式獨贏／位置達標馬；若尚有空位（或全日僅連贏／位置Q 達標），補入正式組合池達標共振馬。
    */
   function deriveFocusRunners(plan, { maxItems = 5 } = {}) {
     if (!plan) return [];
@@ -1060,9 +1061,138 @@
         reasons,
         fromOfficialAdvice: true,
       });
-      if (out.length >= maxItems) break;
+      if (out.length >= maxItems) return out;
+    }
+
+    const comboItems = [...(plan.items || [])]
+      .filter((it) => it.pool === "QIN" || it.pool === "QPL")
+      .sort((a, b) => (b.ev || 0) - (a.ev || 0));
+    for (const it of comboItems) {
+      for (const h of (it.horses || [])) {
+        const key = `${it.raceNo}-${h}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const reasons = [`${it.poolLabel}組合 ${it.selectionText.split(" ")[0]} · 真實 EV +${(it.ev * 100).toFixed(1)}%`];
+        if (it.prepAlert?.readiness === "red") reasons.push("🔴操試警示");
+        else if (it.prepAlert?.readiness === "green") reasons.push("🟢操試充足");
+        out.push({
+          raceNo: it.raceNo,
+          horseNo: h,
+          selectionText: `#${h}`,
+          pool: it.pool,
+          pModel: it.pModel,
+          odds: it.odds,
+          ev: it.ev,
+          prepAlert: it.prepAlert || null,
+          reasons,
+          fromOfficialAdvice: true,
+        });
+        if (out.length >= maxItems) return out;
+      }
     }
     return out;
+  }
+
+  /**
+   * 派生單場「cal-v2 賠率與值博速覽榜」（SSOT）：供工作台「賠率與值博」分頁直接取用，
+   * 杜絕 UI 層自算未收縮 V9 - implied 與主引擎矛盾。
+   */
+  function deriveRaceMarketBoard(input = {}, raceNo, advicePlan = null, userOpts = {}) {
+    const opts = { ...DEFAULT_OPTIONS, ...userOpts };
+    const topK = Number.isInteger(userOpts.topK) ? userOpts.topK : 4;
+    const rno = Number(raceNo);
+    const race = (input.meeting?.races || []).find((r) => Number(r.no ?? r.raceNo) === rno);
+    if (!race) return [];
+    const entries = Array.isArray(race.entries) ? race.entries : [];
+    const liveRace = input.liveAdjust?.races?.[String(rno)]?.runners || {};
+    const flowRunners = input.oddsFlow?.races?.[String(rno)]?.runners || {};
+    const v9Probs = raceProbMap(input.v9, rno) || {};
+    const v10Probs = raceProbMap(input.v10Shadow, rno) || {};
+    const hasV10 = Object.keys(v10Probs).length > 0;
+    const activeEntries = entries.filter((e) => !liveRace[String(runnerNoOf(e))]?.scratched);
+    const winMkt = buildPoolMarketMap(input.context, rno, "WIN", 1);
+
+    const rawWinMap = new Map();
+    for (const entry of activeEntries) {
+      const no = runnerNoOf(entry);
+      const live = liveRace[String(no)] || null;
+      const p9Raw = finite(live?.pWin) ? live.pWin : Number(v9Probs[String(no)]?.pWin);
+      const p10Raw = hasV10 ? Number(v10Probs[String(no)]?.pWin) : NaN;
+      if (!finite(p9Raw) || (hasV10 && !finite(p10Raw))) continue;
+      rawWinMap.set(no, hasV10 ? (p9Raw + p10Raw) / 2 : p9Raw);
+    }
+    const calWinMap = shrinkRaceWinProbs(rawWinMap, winMkt, opts.winModelShrinkAlpha);
+
+    const betByHorse = new Map();
+    for (const it of (advicePlan?.items || [])) {
+      if (Number(it.raceNo) !== rno) continue;
+      for (const h of (it.horses || [])) {
+        const cur = betByHorse.get(h) || { pools: [], maxEv: -Infinity };
+        if (!cur.pools.includes(it.poolLabel)) cur.pools.push(it.poolLabel);
+        if (finite(it.ev) && it.ev > cur.maxEv) cur.maxEv = it.ev;
+        betByHorse.set(h, cur);
+      }
+    }
+    const driftByHorse = new Set();
+    for (const w of (advicePlan?.watchlist || [])) {
+      if (Number(w.raceNo) === rno && w.driftGuarded) {
+        for (const h of (w.horses || [])) driftByHorse.add(h);
+      }
+    }
+
+    const rows = activeEntries.map((entry) => {
+      const no = runnerNoOf(entry);
+      const pCal = calWinMap.get(no) ?? null;
+      const pRaw = rawWinMap.get(no) ?? null;
+      const mkt = winMkt.get(no) || null;
+      const odds = mkt && finite(mkt.odds) ? mkt.odds : null;
+      const implied = mkt && finite(mkt.implied) ? mkt.implied : null;
+      const ev = finite(pCal) && finite(odds) ? pCal * odds - 1 : null;
+      const flow = flowRunners[String(no)] || null;
+      const betInfo = betByHorse.get(no) || null;
+
+      let status = "skip";
+      let statusLabel = "觀望";
+      let rankGroup = 3;
+      if (betInfo) {
+        status = "bet";
+        statusLabel = `✓出擊·${betInfo.pools.join("/")}`;
+        rankGroup = 0;
+      } else if (driftByHorse.has(no)) {
+        status = "drift_guarded";
+        statusLabel = "❄急冷避險";
+        rankGroup = 1;
+      } else if (finite(pCal) && finite(ev) && finite(odds) && pCal >= opts.winMinProb && ev >= opts.winMinEv && odds > opts.winMaxOdds) {
+        status = "odds_capped";
+        statusLabel = `>${opts.winMaxOdds}x攔截`;
+        rankGroup = 2;
+      }
+
+      return {
+        raceNo: rno,
+        horseNo: no,
+        name: runnerNameOf(entry),
+        pCal,
+        pRaw,
+        odds,
+        implied,
+        ev: betInfo && finite(betInfo.maxEv) && (!finite(ev) || betInfo.maxEv > ev) ? betInfo.maxEv : ev,
+        winEv: ev,
+        flowSignal: flow?.signal || null,
+        flowBadge: flow?.badgeText || null,
+        status,
+        statusLabel,
+        betPools: betInfo ? betInfo.pools : [],
+        rankGroup,
+      };
+    });
+
+    rows.sort((a, b) => {
+      if (a.rankGroup !== b.rankGroup) return a.rankGroup - b.rankGroup;
+      if (a.rankGroup === 0) return (b.ev ?? -99) - (a.ev ?? -99);
+      return (b.pCal ?? -1) - (a.pCal ?? -1) || a.horseNo - b.horseNo;
+    });
+    return rows.slice(0, topK);
   }
 
   /**
@@ -1145,6 +1275,7 @@
     allocateStakes,
     settleAdvicePlan,
     deriveFocusRunners,
+    deriveRaceMarketBoard,
     deriveRaceQuinellaView,
     formatAdviceSlipText,
   };
