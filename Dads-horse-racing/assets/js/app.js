@@ -1664,8 +1664,8 @@
         ? rBets.map((b) => `[${b.poolLabel}] ${b.selectionText} @${b.odds.toFixed(1)}（真實EV +${(b.ev * 100).toFixed(1)}%）→ HK$${b.stakeHkd}`).join(" ｜ ")
         : `本場觀望（${rSum?.skipReason || "無達標正 EV 馬"}）`;
       return `<div class="postrace-guide" style="margin-bottom:12px">
-        <strong>全站統一校準摘要（對齊主工作台 · α=${cal.winModelShrinkAlpha.toFixed(2)} · EV≥+${Math.round(cal.minEv * 100)}%）：</strong>
-        <span>${esc(body)}</span>${rWatch.length ? ` · <small>觀察候補 ${rWatch.length} 組 ($0)</small>` : ""}
+        <strong>全站統一校準摘要（對齊主工作台 · α=${cal.winModelShrinkAlpha.toFixed(2)} · 獨贏≤${cal.winMaxOdds ?? 10}x · EV≥+${Math.round(cal.minEv * 100)}%）：</strong>
+        <span>${esc(body)}</span>${rWatch.length ? ` · <small>觀察候補 ${rWatch.length} 組 ($0)</small>` : ""} · <small>全日投入 HK$${allocPlan.totalStakedHkd} / 保留現金 HK$${allocPlan.unspentReserveHkd ?? Math.max(0, allocPlan.budget - allocPlan.totalStakedHkd)}</small>
         · <a href="workbench.html?meeting=${encodeURIComponent(meetingDate)}">前往主工作台調整預算與勾選 ↗</a>
       </div>`;
     })();

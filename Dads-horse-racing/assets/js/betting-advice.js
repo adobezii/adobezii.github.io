@@ -11,18 +11,29 @@
 
   /**
    * 2,543 場歷史校準鎖定參數（僅於 Seasons A+B 1,678 場選定，Season C 865 場 + Window D 187 場樣本外驗證）
+   * cal-v2 升級：四池統一 α=0.40 市場收縮（含連贏 Harville）、直讀官方 combo-a-b 賠率、winMaxOdds=10x、
+   * 臨場 drift 急冷避險、單注 0.25×Kelly＋彩池上限風險封頂與保留現金機制。
    * 詳見 docs/betting-advice-calibration.md
    */
-  const CALIBRATION_V1 = Object.freeze({
-    version: "cal-v1-2026-12-23",
+  const CALIBRATION_V2 = Object.freeze({
+    version: "cal-v2-2026-12-26",
     winModelShrinkAlpha: 0.4,
     plaModelShrinkAlpha: 0.4,
+    qinModelShrinkAlpha: 0.4,
     harvillePlaceGamma: 0.95,
     minEv: 0.05,
     minDevigEdge: 0.03,
+    qinMinDevigEdge: 0.01,
+    qplMinDevigEdge: 0.015,
+    winMaxOdds: 10.0,
+    qinMaxOdds: 20.0,
+    qplMaxOdds: 12.0,
+    kellyFractionCap: 0.25,
+    singleBetMaxShare: Object.freeze({ WIN: 0.1, PLA: 0.1, QPL: 0.08, QIN: 0.06 }),
     seasonCWinLl: 2.2441,
     seasonCQplEce: 0.00105,
   });
+  const CALIBRATION_V1 = CALIBRATION_V2;
 
   const DEFAULT_OPTIONS = {
     totalBudget: 500,
@@ -30,24 +41,32 @@
     stopLossPct: 0.6,
     maxRaceShare: 0.2,
     minUnitHkd: 10,
-    winModelShrinkAlpha: CALIBRATION_V1.winModelShrinkAlpha,
-    plaModelShrinkAlpha: CALIBRATION_V1.plaModelShrinkAlpha,
-    harvillePlaceGamma: CALIBRATION_V1.harvillePlaceGamma,
+    kellyFractionCap: CALIBRATION_V2.kellyFractionCap,
+    singleBetMaxShare: CALIBRATION_V2.singleBetMaxShare,
+    winModelShrinkAlpha: CALIBRATION_V2.winModelShrinkAlpha,
+    plaModelShrinkAlpha: CALIBRATION_V2.plaModelShrinkAlpha,
+    qinModelShrinkAlpha: CALIBRATION_V2.qinModelShrinkAlpha,
+    harvillePlaceGamma: CALIBRATION_V2.harvillePlaceGamma,
     winMinProb: 0.08,
     winDualFloor: 0.06,
-    winMinEv: CALIBRATION_V1.minEv,
-    winMinDevigEdge: CALIBRATION_V1.minDevigEdge,
+    winMinEv: CALIBRATION_V2.minEv,
+    winMinDevigEdge: CALIBRATION_V2.minDevigEdge,
     winMinOdds: 1.4,
-    winMaxOdds: 25.0,
+    winMaxOdds: CALIBRATION_V2.winMaxOdds,
     plaMinProb: 0.32,
-    plaMinEv: CALIBRATION_V1.minEv,
-    plaMinDevigEdge: CALIBRATION_V1.minDevigEdge,
+    plaMinEv: CALIBRATION_V2.minEv,
+    plaMinDevigEdge: CALIBRATION_V2.minDevigEdge,
     plaMinOdds: 1.3,
     plaMaxOdds: 8.0,
     qinMinProb: 0.055,
-    qinMinEvEdge: CALIBRATION_V1.minEv,
+    qinMinEvEdge: CALIBRATION_V2.minEv,
+    qinMinDevigEdge: CALIBRATION_V2.qinMinDevigEdge,
+    qinMaxOdds: CALIBRATION_V2.qinMaxOdds,
     qplMinProb: 0.14,
-    qplMinEvEdge: CALIBRATION_V1.minEv,
+    qplMinEvEdge: CALIBRATION_V2.minEv,
+    qplMinDevigEdge: CALIBRATION_V2.qplMinDevigEdge,
+    qplMaxOdds: CALIBRATION_V2.qplMaxOdds,
+    guardDrift: true,
   };
 
   function finite(v) {
@@ -88,20 +107,93 @@
       const odds = extractSnapshotOdds(snap);
       if (!key.startsWith("horse-") || !Number.isFinite(odds) || odds <= 1.0) continue;
       const hno = Number(key.slice(6));
-      if (Number.isInteger(hno)) quotes.set(hno, odds);
+      if (!Number.isInteger(hno)) continue;
+      const ts = String(snap.capturedAt || snap.asOf || "");
+      const prev = quotes.get(hno);
+      if (!prev || ts >= prev.ts) {
+        quotes.set(hno, { ts, odds });
+      }
     }
     if (!quotes.size) return new Map();
     let sumInv = 0;
-    for (const odds of quotes.values()) sumInv += 1 / odds;
+    for (const entry of quotes.values()) sumInv += 1 / entry.odds;
     const mass = pool === "PLA" ? placeSlots : 1.0;
     const out = new Map();
-    for (const [hno, odds] of quotes.entries()) {
+    for (const [hno, entry] of quotes.entries()) {
       out.set(hno, {
-        odds,
-        implied: sumInv > 0 ? clamp((mass * (1 / odds)) / sumInv, 0.001, 0.999) : null,
+        odds: entry.odds,
+        implied: sumInv > 0 ? clamp((mass * (1 / entry.odds)) / sumInv, 0.001, 0.999) : null,
       });
     }
     return out;
+  }
+
+  function parsePairSelectionKey(rawKey) {
+    const m = String(rawKey || "").match(/^(?:combo-|pair-)?(\d+)[-,](\d+)$/);
+    if (!m) return null;
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a === b) return null;
+    return a < b ? `${a}-${b}` : `${b}-${a}`;
+  }
+
+  /**
+   * 讀取連贏（QIN）或位置 Q（QPL）最新配對賠率（優先直讀 MARKET_CONTEXT.snapshots 之 combo-a-b，
+   * 依 capturedAt/asOf 取最新報價；無快照時回退 oddsFlow），並於配對齊全時完成場內去水。
+   */
+  function buildPairMarketMap(context, raceNo, pool, fallbackQuotes = null, placeSlots = 3) {
+    const quotes = new Map();
+    const snaps = context?.snapshots;
+    if (Array.isArray(snaps)) {
+      for (const snap of snaps) {
+        if (Number(snap.raceNo) !== Number(raceNo) || snap.pool !== pool || snap.status !== "available") continue;
+        const pairKey = parsePairSelectionKey(snap.selectionKey);
+        const odds = extractSnapshotOdds(snap);
+        if (!pairKey || !Number.isFinite(odds) || odds <= 1.0) continue;
+        const ts = String(snap.capturedAt || snap.asOf || "");
+        const prev = quotes.get(pairKey);
+        if (!prev || ts >= prev.ts) {
+          quotes.set(pairKey, { ts, odds });
+        }
+      }
+    }
+    if (fallbackQuotes && typeof fallbackQuotes === "object") {
+      for (const [rawKey, rawOdds] of Object.entries(fallbackQuotes)) {
+        const pairKey = parsePairSelectionKey(rawKey);
+        const odds = Number(rawOdds);
+        if (!pairKey || !Number.isFinite(odds) || odds <= 1.0 || quotes.has(pairKey)) continue;
+        quotes.set(pairKey, { ts: "", odds });
+      }
+    }
+    if (!quotes.size) return new Map();
+    let sumInv = 0;
+    for (const entry of quotes.values()) sumInv += 1 / entry.odds;
+    const hasFullMarket = quotes.size >= 6;
+    const mass = pool === "QPL" ? (placeSlots >= 3 ? 3.0 : 1.0) : 1.0;
+    const out = new Map();
+    for (const [pairKey, entry] of quotes.entries()) {
+      const implied = hasFullMarket && sumInv > 0
+        ? clamp((mass * (1 / entry.odds)) / sumInv, 0.0005, 0.999)
+        : clamp(1 / entry.odds, 0.0005, 0.999);
+      out.set(pairKey, { odds: entry.odds, implied, hasFullMarket });
+    }
+    return out;
+  }
+
+  /**
+   * 精算 Harville 連贏機率 P({a, b} = Top-2)，直接由已收縮（α=0.40）之 calWinMap 計算，
+   * 修正舊版連贏繞過市場收縮造成虛高 EV 的偏差（A+B 114,484 配對 ECE 降 3.8 倍）。
+   */
+  function computeHarvilleQinProb(winProbMap, horseA, horseB) {
+    const a = Number(horseA);
+    const b = Number(horseB);
+    if (!winProbMap || a === b) return 0;
+    const pa = Number(winProbMap instanceof Map ? winProbMap.get(a) : winProbMap[a]);
+    const pb = Number(winProbMap instanceof Map ? winProbMap.get(b) : winProbMap[b]);
+    if (!finite(pa) || !finite(pb) || pa <= 0 || pb <= 0) return 0;
+    const remA = Math.max(1 - pa, 1e-9);
+    const remB = Math.max(1 - pb, 1e-9);
+    return clamp(pa * (pb / remA) + pb * (pa / remB), 0, 0.999);
   }
 
   /**
@@ -370,6 +462,36 @@
         ];
         if (bothTop1) reasons.push("雙核同首選");
         if (flow?.signal === "steam") reasons.push("熱捧共振");
+
+        // 臨場急冷避險（不逆市對撞資金外流馬）：降級為 $0 觀察候補
+        if (opts.guardDrift && flow?.signal === "drift") {
+          reasons.push("⚠️ 賠率急冷避險（轉觀察 $0）");
+          raceWatch.push(attachPrep({
+            id: `R${rno}-WIN-${no}`,
+            raceNo: rno,
+            pool: "WIN",
+            poolLabel: "獨贏",
+            horses: [no],
+            selectionText: `#${no} ${runnerNameOf(entry)}`,
+            pModel: pCal,
+            pRaw: pCons,
+            pV9: p9Raw,
+            pV10: hasV10 ? p10Raw : null,
+            odds: mkt.odds,
+            implied: mkt.implied,
+            devigEdge,
+            ev,
+            edge: ev,
+            tier: 0,
+            flowSignal: "drift",
+            driftGuarded: true,
+            dualConsensus: hasV10,
+            reasons,
+            isWatchlist: true,
+            pendingOddsVerify: false,
+          }, rno));
+          continue;
+        }
         if (flow?.signal === "drift") reasons.push("賠率走冷警示");
 
         let tier = 1.0;
@@ -406,7 +528,7 @@
       winCandidates.sort((a, b) => b.ev - a.ev);
       raceItems.push(...winCandidates.slice(0, 2).map((it) => attachPrep(it, rno)));
 
-      // 2. 位置 PLA：對數勝算市場收縮 + 雙重正 EV 硬閘門
+      // 2. 位置 PLA：對數勝算市場收縮 + 雙重正 EV 硬閘門 + 臨場急冷避險
       const plaCandidates = [];
       for (const entry of activeEntries) {
         const no = runnerNoOf(entry);
@@ -433,6 +555,35 @@
           `真實 EV +${(ev * 100).toFixed(1)}% · 去水 +${(devigEdge * 100).toFixed(1)}%`,
         ];
         if (flow?.signal === "steam") reasons.push("熱捧共振");
+
+        if (opts.guardDrift && flow?.signal === "drift") {
+          reasons.push("⚠️ 賠率急冷避險（轉觀察 $0）");
+          raceWatch.push(attachPrep({
+            id: `R${rno}-PLA-${no}`,
+            raceNo: rno,
+            pool: "PLA",
+            poolLabel: "位置",
+            horses: [no],
+            selectionText: `#${no} ${runnerNameOf(entry)}`,
+            pModel: pPlaCal,
+            pRaw: pPlaRaw,
+            pV9: p9Pla,
+            pV10: hasV10 && finite(p10Pla) ? p10Pla : null,
+            odds: mkt.odds,
+            implied: mkt.implied,
+            devigEdge,
+            ev,
+            edge: ev,
+            tier: 0,
+            flowSignal: "drift",
+            driftGuarded: true,
+            dualConsensus: hasV10 && finite(p10Pla),
+            reasons,
+            isWatchlist: true,
+            pendingOddsVerify: false,
+          }, rno));
+          continue;
+        }
         if (flow?.signal === "drift") reasons.push("賠率走冷警示");
 
         plaCandidates.push({
@@ -462,12 +613,14 @@
       plaCandidates.sort((a, b) => b.ev - a.ev);
       if (plaCandidates.length) raceItems.push(attachPrep(plaCandidates[0], rno));
 
-      // 3. 連贏 QIN & 位置 Q QPL：V10.1 × V9.9.1 共振 + Harville 精算 + 有賠率正 EV 才進正式預算，無賠率轉觀察候補
+      // 3. 連贏 QIN & 位置 Q QPL：V10.1 × V9.9.1 共振 + 四池統一收縮 Harville 精算 + 直讀官方 combo-a-b 賠率
       const probSrc = v10Reg || v9Reg;
       const pr = probSrc?.races?.find((r) => Number(r.raceNo) === rno);
       const qinObj = pr?.quinellaPairs || null;
       const v991Race = v991Reg?.races?.find((r) => Number(r.raceNo) === rno);
       const v991Picks = new Set((v991Race?.pick || []).map(Number));
+      const qinMkt = buildPairMarketMap(context, rno, "QIN", flowQin, placeSlots);
+      const qplMkt = buildPairMarketMap(context, rno, "QPL", flowQpl, placeSlots);
 
       if (qinObj && typeof qinObj === "object") {
         const qinBetCands = [];
@@ -476,8 +629,8 @@
         const qplWatchCands = [];
 
         for (const [key, pVal] of Object.entries(qinObj)) {
-          const pQin = Number(pVal);
-          if (!finite(pQin) || pQin <= 0) continue;
+          const pQinRaw = Number(pVal);
+          if (!finite(pQinRaw) || pQinRaw <= 0) continue;
           const parts = key.split(/[-,]/).map(Number).filter(Number.isInteger);
           if (parts.length !== 2) continue;
           const [a, b] = parts[0] < parts[1] ? parts : [parts[1], parts[0]];
@@ -485,18 +638,26 @@
           const resonant = v991Picks.has(a) && v991Picks.has(b);
           if (!resonant) continue;
 
-          const qinOddsRaw = flowQin[`${a}-${b}`] ?? flowQin[`${b}-${a}`] ?? null;
-          const qinOdds = finite(Number(qinOddsRaw)) && Number(qinOddsRaw) > 1 ? Number(qinOddsRaw) : null;
-          const qplOddsRaw = flowQpl[`${a}-${b}`] ?? flowQpl[`${b}-${a}`] ?? null;
-          const qplOdds = finite(Number(qplOddsRaw)) && Number(qplOddsRaw) > 1 ? Number(qplOddsRaw) : null;
+          const pairKey = `${a}-${b}`;
+          const qinEntry = qinMkt.get(pairKey) || null;
+          const qinOdds = qinEntry && finite(qinEntry.odds) && qinEntry.odds > 1 ? qinEntry.odds : null;
+          const qplEntry = qplMkt.get(pairKey) || null;
+          const qplOdds = qplEntry && finite(qplEntry.odds) && qplEntry.odds > 1 ? qplEntry.odds : null;
           const nameA = runnerNameOf(entryByNo.get(a));
           const nameB = runnerNameOf(entryByNo.get(b));
           const selText = `#${a}-${b} ${nameA} × ${nameB}`;
 
-          if (pQin >= opts.qinMinProb) {
+          // 連贏強制以已收縮 calWinMap 計算 Harville 機率（修正繞過 α=0.40 漏洞）
+          const pQinCal = calWinMap.size >= 2
+            ? computeHarvilleQinProb(calWinMap, a, b)
+            : pQinRaw;
+
+          if (pQinCal >= opts.qinMinProb) {
             if (qinOdds !== null) {
-              const ev = pQin * qinOdds - 1;
-              if (ev >= opts.qinMinEvEdge) {
+              const ev = pQinCal * qinOdds - 1;
+              const devigEdge = pQinCal - qinEntry.implied;
+              const passDevig = !qinEntry.hasFullMarket || devigEdge >= opts.qinMinDevigEdge;
+              if (qinOdds <= opts.qinMaxOdds && ev >= opts.qinMinEvEdge && passDevig) {
                 qinBetCands.push({
                   id: `R${rno}-QIN-${a}-${b}`,
                   raceNo: rno,
@@ -504,20 +665,24 @@
                   poolLabel: "連贏",
                   horses: [a, b],
                   selectionText: selText,
-                  pModel: pQin,
-                  pRaw: pQin,
+                  pModel: pQinCal,
+                  pRaw: pQinRaw,
                   pV9: null,
-                  pV10: pQin,
+                  pV10: pQinRaw,
                   odds: qinOdds,
-                  implied: 1 / qinOdds,
-                  devigEdge: pQin - 1 / qinOdds,
+                  implied: qinEntry.implied,
+                  devigEdge,
                   ev,
                   edge: ev,
                   tier: ev >= 0.15 ? 1.5 : 1.0,
                   flowSignal: null,
                   dualConsensus: true,
                   resonant: true,
-                  reasons: ["V10×V9.9.1 ★共振", `連贏率 ${(pQin * 100).toFixed(1)}%`, `真實 EV +${(ev * 100).toFixed(1)}%`],
+                  reasons: [
+                    "V10×V9.9.1 ★共振",
+                    `校準連贏 ${(pQinCal * 100).toFixed(1)}%（原始 ${(pQinRaw * 100).toFixed(1)}%）`,
+                    `真實 EV +${(ev * 100).toFixed(1)}%`,
+                  ],
                   isWatchlist: false,
                   pendingOddsVerify: false,
                 });
@@ -530,28 +695,30 @@
                 poolLabel: "連贏",
                 horses: [a, b],
                 selectionText: selText,
-                pModel: pQin,
-                pRaw: pQin,
+                pModel: pQinCal,
+                pRaw: pQinRaw,
                 odds: null,
                 ev: null,
-                edge: pQin,
+                edge: pQinCal,
                 tier: 0,
                 resonant: true,
-                reasons: ["V10×V9.9.1 ★共振", `連贏率 ${(pQin * 100).toFixed(1)}%`, "尚無即時連贏賠率（觀察候補 $0）"],
+                reasons: ["V10×V9.9.1 ★共振", `校準連贏 ${(pQinCal * 100).toFixed(1)}%`, "尚無即時連贏賠率（觀察候補 $0）"],
                 isWatchlist: true,
                 pendingOddsVerify: true,
               });
             }
           }
 
-          // 精算 Harville 位置 Q 機率（γ=0.95）
+          // 精算 Harville 位置 Q 機率（γ=0.95）+ 直讀官方 QPL 賠率與去水校驗
           const pQpl = calWinMap.size >= 3
             ? computeHarvilleQplProb(calWinMap, a, b, opts.harvillePlaceGamma)
-            : Math.min(0.65, pQin * 2.4);
+            : Math.min(0.65, pQinCal * 2.4);
           if (pQpl >= opts.qplMinProb) {
             if (qplOdds !== null) {
               const ev = pQpl * qplOdds - 1;
-              if (ev >= opts.qplMinEvEdge) {
+              const devigEdge = pQpl - qplEntry.implied;
+              const passDevig = !qplEntry.hasFullMarket || devigEdge >= opts.qplMinDevigEdge;
+              if (qplOdds <= opts.qplMaxOdds && ev >= opts.qplMinEvEdge && passDevig) {
                 qplBetCands.push({
                   id: `R${rno}-QPL-${a}-${b}`,
                   raceNo: rno,
@@ -564,11 +731,11 @@
                   pV9: null,
                   pV10: pQpl,
                   odds: qplOdds,
-                  implied: 1 / qplOdds,
-                  devigEdge: pQpl - 1 / qplOdds,
+                  implied: qplEntry.implied,
+                  devigEdge,
                   ev,
                   edge: ev,
-                  tier: 1.0,
+                  tier: ev >= 0.12 ? 1.5 : 1.0,
                   flowSignal: null,
                   dualConsensus: true,
                   resonant: true,
@@ -643,7 +810,26 @@
   }
 
   /**
+   * 單注風險封頂：取 min(彩池單注上限, 0.25 × Kelly 建議額)，杜絕少機會日把日預算 20% 重壓單張冷門票。
+   */
+  function computeSingleBetCapHkd(item, totalBudget, opts = DEFAULT_OPTIONS) {
+    const minUnit = opts.minUnitHkd || 10;
+    const poolShares = opts.singleBetMaxShare || CALIBRATION_V2.singleBetMaxShare;
+    const poolShare = poolShares[item.pool] ?? 0.1;
+    const poolCap = Math.max(minUnit, Math.floor((totalBudget * poolShare) / minUnit) * minUnit);
+    const ev = finite(item.ev) ? item.ev : (finite(item.pModel) && finite(item.odds) ? item.pModel * item.odds - 1 : null);
+    if (finite(ev) && ev > 0 && finite(item.odds) && item.odds > 1.0) {
+      const fullKelly = ev / (item.odds - 1);
+      const fracKellyAmt = totalBudget * (opts.kellyFractionCap ?? CALIBRATION_V2.kellyFractionCap) * fullKelly;
+      const kellyCap = roundTo10(Math.max(minUnit, fracKellyAmt), minUnit);
+      return Math.min(poolCap, kellyCap);
+    }
+    return poolCap;
+  }
+
+  /**
    * 預算與注碼分配（僅分配正式有賠率正 EV 注項 items；watchlist 永為 $0 預算）。
+   * 採「基準單位 × 分數 Kelly 與彩池單注封頂」，少機會日自動保留未動用資金（unspentReserveHkd）。
    */
   function allocateStakes(plan, options = {}) {
     const opts = { ...DEFAULT_OPTIONS, ...options };
@@ -653,12 +839,14 @@
     const disabledIds = options.disabledIds || {};
     const maxRaceBudget = Math.max(minUnit, Math.floor((totalBudget * opts.maxRaceShare) / minUnit) * minUnit);
     const stopLossHkd = Math.round((totalBudget * opts.stopLossPct) / minUnit) * minUnit;
+    const baseUnit = Math.max(minUnit, Math.floor(Math.min(maxRaceBudget / 2, totalBudget / 10) / minUnit) * minUnit);
 
     const items = (plan?.items || []).map((item) => ({
       ...item,
       enabled: !disabledIds[item.id],
       stakeHkd: 0,
       raceCapped: false,
+      kellyCapped: false,
     }));
 
     const active = items.filter((it) => it.enabled);
@@ -670,6 +858,7 @@
         maxRaceBudget,
         stopLossHkd,
         totalStakedHkd: 0,
+        unspentReserveHkd: totalBudget,
         activeCount: 0,
         maxRaceStakedHkd: 0,
         items,
@@ -687,10 +876,23 @@
 
     const sumW = rawWeights.reduce((a, b) => a + b, 0) || 1;
     for (let i = 0; i < active.length; i++) {
-      const rawAmt = mode === "capped"
-        ? totalBudget * rawWeights[i]
-        : (totalBudget * rawWeights[i]) / sumW;
-      active[i].stakeHkd = roundTo10(rawAmt, minUnit);
+      const it = active[i];
+      let rawAmt;
+      if (mode === "capped") {
+        rawAmt = totalBudget * rawWeights[i];
+      } else if (mode === "flat") {
+        rawAmt = Math.min(baseUnit, totalBudget / active.length);
+      } else {
+        rawAmt = Math.min(baseUnit * rawWeights[i], (totalBudget * rawWeights[i]) / sumW);
+      }
+      const rounded = roundTo10(rawAmt, minUnit);
+      const singleCap = computeSingleBetCapHkd(it, totalBudget, opts);
+      if (rounded > singleCap) {
+        it.stakeHkd = singleCap;
+        it.kellyCapped = true;
+      } else {
+        it.stakeHkd = rounded;
+      }
     }
 
     // 強制單場總注額 ≤ 20% 全日預算
@@ -752,6 +954,7 @@
       maxRaceBudget,
       stopLossHkd,
       totalStakedHkd: totalStaked,
+      unspentReserveHkd: Math.max(0, totalBudget - totalStaked),
       activeCount: active.length,
       maxRaceStakedHkd,
       items,
@@ -882,11 +1085,12 @@
    */
   function formatAdviceSlipText(plan) {
     const modeNames = { flat: "平注 1u", tiered: "信心分級 1u–2u", capped: "保守比例封頂" };
-    const cal = plan.calibration || CALIBRATION_V1;
+    const cal = plan.calibration || CALIBRATION_V2;
+    const reserveHkd = finite(plan.unspentReserveHkd) ? plan.unspentReserveHkd : Math.max(0, (plan.budget || 0) - (plan.totalStakedHkd || 0));
     const lines = [
       `【谷研統一校準模擬注單】${plan.date || ""} ${plan.venue || ""}`.trim(),
-      `校準口徑：雙核收縮 α=${cal.winModelShrinkAlpha.toFixed(2)} · 真實 EV ≥ +${Math.round(cal.minEv * 100)}% · Harville QPL γ=${cal.harvillePlaceGamma.toFixed(2)}`,
-      `預算：HK$${plan.budget}｜模式：${modeNames[plan.mode] || plan.mode}｜正式出擊：${plan.betRaceCount} 場 / ${plan.activeCount} 注（合計 HK$${plan.totalStakedHkd}）｜觀望：${plan.skipRaceCount} 場｜停損提醒：HK$${plan.stopLossHkd}`,
+      `校準口徑：四池收縮 α=${cal.winModelShrinkAlpha.toFixed(2)} · 獨贏上限 ${cal.winMaxOdds ?? DEFAULT_OPTIONS.winMaxOdds}x · 真實 EV ≥ +${Math.round(cal.minEv * 100)}% · Harville QPL γ=${cal.harvillePlaceGamma.toFixed(2)}`,
+      `預算：HK$${plan.budget}｜模式：${modeNames[plan.mode] || plan.mode}｜正式出擊：${plan.betRaceCount} 場 / ${plan.activeCount} 注（投入 HK$${plan.totalStakedHkd} · 保留現金 HK$${reserveHkd}）｜觀望：${plan.skipRaceCount} 場｜停損提醒：HK$${plan.stopLossHkd}`,
       "",
     ];
     const activeByRace = new Map();
@@ -927,12 +1131,16 @@
   }
 
   return {
+    CALIBRATION_V2,
     CALIBRATION_V1,
     DEFAULT_OPTIONS,
     buildPoolMarketMap,
+    buildPairMarketMap,
     shrinkRaceWinProbs,
     shrinkBinaryProb,
+    computeHarvilleQinProb,
     computeHarvilleQplProb,
+    computeSingleBetCapHkd,
     buildMeetingAdvicePlan,
     allocateStakes,
     settleAdvicePlan,

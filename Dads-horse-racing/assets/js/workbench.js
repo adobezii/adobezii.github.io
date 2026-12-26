@@ -696,7 +696,7 @@
         </div>
         <div class="wb-advice-kpis">
           <div class="wb-advice-kpi"><span>出擊 / 觀望</span><strong>${plan.betRaceCount} 場出擊 · ${plan.skipRaceCount} 場觀望</strong></div>
-          <div class="wb-advice-kpi"><span>已選注數 / 總投入</span><strong>${plan.activeCount} 注 · HK$${plan.totalStakedHkd}</strong></div>
+          <div class="wb-advice-kpi"><span>已選注數 / 投入 / 保留現金</span><strong>${plan.activeCount} 注 · HK$${plan.totalStakedHkd}（留 HK$${plan.unspentReserveHkd ?? Math.max(0, plan.budget - plan.totalStakedHkd)}）</strong></div>
           <div class="wb-advice-kpi"><span>單場最高 / 上限 (20%)</span><strong>HK$${plan.maxRaceStakedHkd} / HK$${plan.maxRaceBudget}</strong></div>
           <div class="wb-advice-kpi"><span>單日停損提醒線 (60%)</span><strong>HK$${plan.stopLossHkd}</strong></div>
           ${hasSettled ? `<div class="wb-advice-kpi is-settled"><span>賽後模擬實績（中 ${ss.wonCount}/${ss.settledCount} 注）</span><strong class="${ss.netProfitHkd >= 0 ? "is-pos" : "is-neg"}">派彩 $${ss.settledReturnHkd} · ${ss.netProfitHkd >= 0 ? "+" : ""}$${ss.netProfitHkd}（ROI ${ss.roiPct >= 0 ? "+" : ""}${ss.roiPct}%）</strong></div>` : ""}
