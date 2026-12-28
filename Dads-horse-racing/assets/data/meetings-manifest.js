@@ -1,3 +1,4 @@
+/* Generated from data/meetings-manifest.json. Do not edit manually. */
 window.MEETINGS_MANIFEST = {
   "schemaVersion": "meetings-manifest-v1",
   "meetings": [
@@ -128,6 +129,23 @@ window.MEETINGS_MANIFEST = {
       "hasV8Prospective": true,
       "hasV991Prospective": true,
       "hasOfficialGear": false
+    },
+    {
+      "date": "2026-12-29",
+      "meetingId": "2026-12-29-HV",
+      "venue": "HV",
+      "venueName": "跑馬地",
+      "raceCount": 9,
+      "firstRaceEventAt": "2026-12-29T18:40:00+08:00",
+      "serviceEnabled": false,
+      "importEnabled": true,
+      "hasPostrace": false,
+      "hasContext": true,
+      "hasSheet": false,
+      "hasV7Prospective": false,
+      "hasV8Prospective": true,
+      "hasV991Prospective": true,
+      "hasOfficialGear": true
     }
   ]
 };

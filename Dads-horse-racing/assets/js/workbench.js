@@ -504,12 +504,22 @@
   function ensureAdvicePrefsLoaded() {
     const date = state.date;
     if (!date || state.advice.loadedDate === date) return;
+    const switching = state.advice.loadedDate !== null;
     state.advice.loadedDate = date;
     state.advice.disabledIds = {};
     try {
       const raw = window.localStorage?.getItem(adviceStorageKey(date));
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
+      const parsed = raw ? JSON.parse(raw) : null;
+      // A new date inherits the current allocation settings, not the bets.
+      // Keep a snapshot for classic/reload, but don't pin it until the user edits it.
+      if (switching && (!parsed || parsed.inherited === true)) {
+        const { budget, mode } = state.advice;
+        window.localStorage?.setItem(adviceStorageKey(date), JSON.stringify({
+          budget, mode, disabledIds: {}, inherited: true,
+        }));
+        return;
+      }
+      if (!parsed) return;
       if (Number.isFinite(Number(parsed.budget)) && Number(parsed.budget) >= 50) {
         state.advice.budget = Math.min(50000, Math.floor(Number(parsed.budget)));
       }
@@ -518,11 +528,12 @@
       if (["grouped", "table"].includes(parsed.viewMode)) state.advice.viewMode = parsed.viewMode;
       if (typeof parsed.selectedOnly === "boolean") state.advice.selectedOnly = parsed.selectedOnly;
       if (typeof parsed.switchOnly === "boolean") state.advice.switchOnly = parsed.switchOnly;
-      if (parsed.disabledIds && typeof parsed.disabledIds === "object") state.advice.disabledIds = parsed.disabledIds;
+      if (!parsed.inherited && parsed.disabledIds && typeof parsed.disabledIds === "object") state.advice.disabledIds = parsed.disabledIds;
     } catch (_) {}
   }
 
   function saveAdvicePrefs() {
+    if (state.advice.loadedDate !== state.date) return;
     try {
       window.localStorage?.setItem(adviceStorageKey(state.date), JSON.stringify({
         budget: state.advice.budget,
@@ -538,9 +549,9 @@
 
   function computeBettingAdvice() {
     const engine = window.GuayanBettingAdvice;
-    if (!engine || !state.meeting?.races?.length) return null;
+    if (!engine?.prepareUiAdviceInput || !state.meeting?.races?.length || state.meeting.source?.meetingDate !== state.date) return null;
     ensureAdvicePrefsLoaded();
-    const rawPlan = engine.buildMeetingAdvicePlan({
+    const input = engine.prepareUiAdviceInput({
       date: state.date,
       meeting: state.meeting,
       v9: state.v9,
@@ -551,12 +562,45 @@
       oddsFlow: state.oddsFlow,
       conditionPrep: state.conditionPrep,
     });
+    if (!input) return null;
+    const rawPlan = engine.buildMeetingAdvicePlan(input);
     const allocated = engine.allocateStakes(rawPlan, {
       totalBudget: state.advice.budget,
       mode: state.advice.mode,
       disabledIds: state.advice.disabledIds,
     });
     return engine.settleAdvicePlan(allocated, state.postrace);
+  }
+
+  // Presentation only: never attach research rows to the official plan.
+  function renderShadowDiagnostics(plan) {
+    const { date, meeting, sourceKind } = state;
+    const report = window.ADVICE_SHADOW_REGISTRY?.[date];
+    const title = "v3 影子研究診斷 · 開跑前 5 分鐘歷史模擬";
+    const unavailable = `<p class="wb-advice-sub">${title}：本賽日暫無可用資料。</p>`;
+    if (sourceKind !== "packaged" || plan.date !== date || meeting?.source?.meetingDate !== date ||
+        report?.date !== date || !report?.meetingId || report.meetingId !== meeting.source.meetingId ||
+        report.shadowOnly !== true || report.strategyVersion !== "v3-shadow" ||
+        !Array.isArray(report.races)) return unavailable;
+    const rows = meeting.races.map(({ no }) => {
+      const row = report.races.find(r => r?.raceNo === no);
+      if (!row || !["觀望", "模擬入選", "未分配"].includes(row.status) ||
+          typeof row.reason !== "string" || !row.reason.trim() ||
+          typeof row.decisionAt !== "string" || !row.decisionAt.startsWith(`${date}T`) ||
+          !Number.isFinite(Date.parse(row.decisionAt))) return "";
+      const official = plan.raceSummaries.find(r => r.raceNo === no);
+      const bets = plan.items.filter(item => item.raceNo === no);
+      const label = !official ? "未提供" : official.status === "skip" ? "觀望"
+        : bets.some(item => item.enabled && item.stakeHkd > 0) ? "出擊"
+        : bets.length && bets.every(item => !item.enabled) ? "已停用" : "未分配";
+      return `<li><strong>第 ${esc(no)} 場 · 正式 ${label} ｜ 影子 ${esc(row.status)}</strong>：${esc(row.reason)}</li>`;
+    }).filter(Boolean);
+    if (!rows.length) return unavailable;
+    return `<details class="wb-advice-watchlist">
+      <summary>${title}（${rows.length}／${meeting.races.length} 場）</summary>
+      <p class="wb-advice-sub">只列有資料場次，獨立模擬，不計入正式預算、重點馬、觀望場次、結算或複製注單。</p>
+      <ul>${rows.join("")}</ul>
+    </details>`;
   }
 
   function renderBettingAdvicePanel(existingPlan = null) {
@@ -757,6 +801,7 @@
         ${skipRaces.length ? `<div class="wb-advice-skip-strip"><strong>觀望／棄場（${skipRaces.length} 場）：</strong><span>${esc(skipRaces.join("、"))}（無達標正 EV 馬，不強行下單）</span></div>` : ""}
         ${bodyHtml}
         ${watchHtml}
+        ${renderShadowDiagnostics(plan)}
         <p class="wb-advice-disclaimer" role="note">※ 聲明：此面板為研究模擬與自訂預算分配工具；2,543 場歷史校準回測尚未證明穩定正報酬（kelly.js 維持凍結零異動），不構成保證盈利或投注勸誘。</p>
       </section>`;
   }
@@ -1245,6 +1290,8 @@
     }
     delete window.CONDITION_PREP_REGISTRY?.[date];
     await optionalScript(`assets/data/condition-prep-${date}.js`);
+    delete window.ADVICE_SHADOW_REGISTRY?.[date];
+    if (manifest.hasContext) await optionalScript(`assets/data/advice-shadow-${date}.js`);
     await optionalScript(`assets/data/postrace-${date}.js`);
     if (loadSequence !== meetingLoadSequence) return;
     state.date = date;
@@ -1432,8 +1479,10 @@
       if (rBets.length) {
         const subTotal = rBets.reduce((s, x) => s + x.stakeHkd, 0);
         raceAdviceHtml = `<div class="wb-advice-race-bar is-bet"><strong>本場建議（HK$${subTotal}）</strong><span>${esc(rBets.map((x) => `[${x.poolLabel}] ${x.selectionText} $${x.stakeHkd}`).join(" · "))}</span></div>`;
-      } else {
+      } else if (rSummary) {
         raceAdviceHtml = `<div class="wb-advice-race-bar is-skip"><strong>本場觀望</strong><span>${esc(rSummary?.skipReason || "已取消本場勾選或無達標優勢")}</span></div>`;
+      } else {
+        raceAdviceHtml = `<div class="wb-advice-race-bar is-skip">資料不齊，不提供正式注碼。</div>`;
       }
     }
     let postStripHtml = "";
@@ -1513,6 +1562,7 @@
     const rItems = (advicePlan.items || []).filter((x) => Number(x.raceNo) === rno);
     const rWatch = (advicePlan.watchlist || []).filter((x) => Number(x.raceNo) === rno);
     const rSum = (advicePlan.raceSummaries || []).find((x) => Number(x.raceNo) === rno);
+    if (!rSum) return `<p class="wb-advice-sub">資料不齊，不提供正式注碼。</p>`;
     const reserveHkd = advicePlan.unspentReserveHkd ?? Math.max(0, (advicePlan.budget || 0) - (advicePlan.totalStakedHkd || 0));
     const hasSettled = Boolean(advicePlan.settlementSummary?.settledCount > 0);
 
@@ -1734,7 +1784,7 @@
       skip: "is-skip",
     };
     const cards = races.map((race, idx) => {
-      const rows = eng?.deriveRaceMarketBoard
+      const rows = eng?.deriveRaceMarketBoard && advicePlan?.raceSummaries.some(r => r.raceNo === race.no)
         ? eng.deriveRaceMarketBoard(boardInput, race.no, advicePlan, { topK: 4 })
         : [];
       const deferClass = idx >= 3 ? " wb-race-card-deferred" : "";
@@ -2533,6 +2583,11 @@
     document.addEventListener("change", handleChange);
     window.addEventListener("popstate", syncRoute);
     window.addEventListener("hashchange", syncRoute);
+    window.addEventListener("storage", event => {
+      if (!state.date || event.key !== adviceStorageKey(state.date)) return;
+      state.advice.loadedDate = null;
+      render();
+    });
     attachDialogBackdropFallback(runnerDialog, closeRunner);
     attachDialogBackdropFallback(importDialog, () => importDialog.close());
     runnerDialog.addEventListener("beforematch", (event) => {

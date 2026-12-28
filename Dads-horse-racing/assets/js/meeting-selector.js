@@ -1,5 +1,11 @@
 (function () {
   "use strict";
+  // Redirect before classic bootstrap can rewrite the requested meeting.
+  if (document.documentElement?.dataset?.redirect === "workbench") {
+    location.replace(`workbench.html${location.search}${location.hash}`);
+    return;
+  }
+
   const manifestMeetings = Array.isArray(window.MEETINGS_MANIFEST?.meetings) && window.MEETINGS_MANIFEST.meetings.length
     ? window.MEETINGS_MANIFEST.meetings
     : [
