@@ -6,8 +6,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* https://*.run.app; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="color-scheme" content="light dark">
+  <script src="assets/js/theme-init.js"></script>
   <title>谷研 · 賽馬工作台</title>
   <meta name="description" content="以綵衣、馬名及模型三駒快速閱讀香港賽馬排位馬簿">
+  <link rel="stylesheet" href="assets/css/guayan-tokens.css">
   <link rel="stylesheet" href="assets/css/workbench.css">
   <link rel="stylesheet" href="assets/css/pool-panel.css">
 </head>
@@ -34,9 +36,9 @@
             aria-label="開啟導覽選單"
           >選單</button>
           <ul id="wb-site-menu" class="wb-site-menu" popover="auto">
-            <li><a href="#overview" class="wb-nav-link" data-wb-nav="overview" aria-current="page">全日速覽</a></li>
-            <li><a href="#market" class="wb-nav-link" data-wb-nav="market">賠率與值博</a></li>
-            <li><a href="classic.html" class="wb-nav-link" id="wb-classic-nav-link">進階工具</a></li>
+            <li><a href="#overview" class="wb-nav-link gy-nav-link" data-wb-nav="overview" aria-current="page">馬簿速覽</a></li>
+            <li><a href="#market" class="wb-nav-link gy-nav-link" data-wb-nav="market">賠率與值博</a></li>
+            <li><a href="classic.html" class="wb-nav-link gy-nav-link" id="wb-classic-nav-link">進階工具</a></li>
           </ul>
         </nav>
 
@@ -48,8 +50,21 @@
           <button class="wb-button wb-button-primary wb-import-button" type="button" data-wb-action="open-import">
             <span aria-hidden="true">＋</span><span>取得馬簿</span>
           </button>
-          <button class="wb-icon-button" type="button" data-wb-action="toggle-theme" aria-label="切換淺色或深色外觀" title="切換外觀">◐</button>
           <button class="wb-icon-button wb-text-button" type="button" data-wb-action="toggle-text" aria-label="切換大字模式" aria-pressed="false">大字</button>
+          <button class="wb-icon-button" type="button" popovertarget="wb-prefs-popover" aria-label="開啟外觀與字級設定" title="外觀設定">外觀</button>
+          <div id="wb-prefs-popover" class="gy-prefs-popover" popover>
+            <strong>外觀與字級</strong>
+            <p>雙工作台同步套用谷研馬會編輯風，自由切換深淺色與大字。</p>
+            <div class="gy-prefs-options">
+              <button type="button" data-theme-choice="light" aria-pressed="false">清晰淺色</button>
+              <button type="button" data-theme-choice="dark" aria-pressed="false">護眼深色</button>
+              <button type="button" data-theme-choice="system" aria-pressed="false">跟隨系統</button>
+            </div>
+            <div class="gy-prefs-options" style="margin-top:8px">
+              <button type="button" data-font-scale-choice="normal" aria-pressed="false">標準字級</button>
+              <button type="button" data-font-scale-choice="large" aria-pressed="false">大字舒適</button>
+            </div>
+          </div>
         </div>
       </div>
     </header>
@@ -73,6 +88,8 @@
   <script src="assets/data/meetings-manifest.js"></script>
   <script src="assets/data/prospective-confirmation-v1.js"></script>
   <script src="assets/js/ranking.js"></script>
+  <script src="assets/js/barrier-trials.js"></script>
+  <script src="assets/js/model-view.js"></script>
   <script src="assets/js/betting-advice.js"></script>
   <script src="assets/js/pool-panel.js"></script>
   <script src="assets/js/workbench.js"></script>

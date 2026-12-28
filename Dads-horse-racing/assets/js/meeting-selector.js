@@ -16,7 +16,7 @@
   const byDate = new Map(manifestMeetings.map((m) => [m.date, m]));
   const dates = manifestMeetings.map((m) => m.date);
   const latest = dates[dates.length - 1];
-  const contextKeys = ["POSTRACE_DATA", "MARKET_CONTEXT", "WEATHER_CONTEXT", "HISTORICAL_WEATHER", "MEETING_CONTEXT", "V991_PROSPECTIVE_REGISTRY"];
+  const contextKeys = ["POSTRACE_DATA", "MARKET_CONTEXT", "WEATHER_CONTEXT", "HISTORICAL_WEATHER", "MEETING_CONTEXT", "V991_PROSPECTIVE_REGISTRY", "BARRIER_TRIALS_REGISTRY", "V10_SHADOW_REGISTRY"];
   let activeDate = null, navigating = false;
 
   function requestedDate() {
@@ -114,6 +114,18 @@
         } catch {
           /* Optional V8 causal research overlay; UI falls back to V7 or fails closed. */
         }
+        try {
+          await loadScript(`assets/data/v10-full-shadow-${date}.js`);
+        } catch {
+          /* Optional V10.1 shadow prospective overlay. */
+        }
+      }
+      if (meta.hasBarrierTrials !== false) {
+        try {
+          await loadScript(`assets/data/barrier-trials-${date}.js`);
+        } catch {
+          /* Optional per-meeting official barrier trials detail asset. */
+        }
       }
       if (meta.hasV991Prospective) {
         try {
@@ -133,8 +145,16 @@
         && window.SHEET_REGISTRY[date].rankingEligible === false
         ? window.SHEET_REGISTRY[date] : null;
       const selector = document.getElementById("meeting-select");
-      selector.value = date;
-      selector.addEventListener("change", (event) => select(event.target.value));
+      if (selector) {
+        const sortedDates = [...dates].sort((a, b) => b.localeCompare(a));
+        if (typeof selector.innerHTML === "string") {
+          selector.innerHTML = sortedDates
+            .map((d) => `<option value="${d}"${d === date ? " selected" : ""}>${d}</option>`)
+            .join("");
+        }
+        selector.value = date;
+        selector.addEventListener("change", (event) => select(event.target.value));
+      }
       await loadScript("assets/js/app.js");
     } catch (error) {
       document.getElementById("live-status").textContent = error.message;

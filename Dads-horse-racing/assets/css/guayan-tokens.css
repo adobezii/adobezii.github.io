@@ -1,0 +1,166 @@
+/* 谷研 · 統一馬會編輯風設計系統 Token 與共用元件基礎層（雙工作台 SSOT）
+ * 主色調：象牙底（#f4efe3）＋ 賽馬場深綠（#15372d）＋ 黃銅金（#b58b43）
+ * 深色模式：深苔綠（#111a16）＋ 溫潤暖金（#d4b56f）
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* ── 畫布與表面 ── */
+  --gy-canvas: light-dark(#f4efe3, #111a16);
+  --gy-canvas-deep: light-dark(#e9e0cd, #18231e);
+  --gy-surface: light-dark(#fffdf8, #1a2721);
+  --gy-surface-soft: light-dark(#faf6ec, #202f28);
+  --gy-surface-elevated: light-dark(#fffdf8, #22332b);
+
+  /* ── 文字與邊線 ── */
+  --gy-ink: light-dark(#15372d, #f4f0e5);
+  --gy-ink-soft: light-dark(#3f5a50, #d1d8d2);
+  --gy-muted: light-dark(#607067, #a8b7ae);
+  --gy-line: light-dark(#ddd4c1, #33443c);
+  --gy-line-soft: light-dark(#ebe3d2, #273730);
+  --gy-line-strong: light-dark(#c7bba4, #486053);
+
+  /* ── 品牌主色（賽馬場深綠）與黃銅金輔色 ── */
+  --gy-brand: light-dark(#15372d, #d4b56f);
+  --gy-brand-deep: light-dark(#0d2921, #f1dca8);
+  --gy-brand-hover: light-dark(#214b3e, #e5c67e);
+  --gy-brand-soft: light-dark(#e4efe9, #1f352c);
+  --gy-brand-on: light-dark(#fffdf8, #17231d);
+
+  --gy-gold: light-dark(#b58b43, #d7b56e);
+  --gy-gold-soft: light-dark(#f4e8ca, #332d20);
+  --gy-gold-deep: light-dark(#75551f, #f4d58d);
+
+  /* ── 語意狀態色（四態統一，雙工作台共用） ── */
+  --gy-status-green-bg: light-dark(#e1f3e9, #153325);
+  --gy-status-green-fg: light-dark(#135b3a, #8de4b3);
+  --gy-status-amber-bg: light-dark(#fdf1d6, #362912);
+  --gy-status-amber-fg: light-dark(#784c0b, #fbd884);
+  --gy-status-red-bg: light-dark(#f7e6df, #39221d);
+  --gy-status-red-fg: light-dark(#8f3d2b, #ffb7a6);
+  --gy-status-info-bg: light-dark(#e5f0ed, #17322d);
+  --gy-status-info-fg: light-dark(#184e43, #8fd8c9);
+  --gy-status-brown-bg: light-dark(#f5e6de, #3a2419);
+  --gy-status-brown-fg: light-dark(#73381d, #ffc4a3);
+  --gy-status-muted-bg: light-dark(#ece8dc, #23332c);
+  --gy-status-muted-fg: light-dark(#4e5e55, #c0cec6);
+
+  /* ── 字型、圓角與陰影 ── */
+  --gy-serif: "Iowan Old Style", "Songti TC", "Noto Serif TC", Georgia, serif;
+  --gy-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang HK", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  --gy-radius-sm: 10px;
+  --gy-radius-md: 18px;
+  --gy-radius-lg: 24px;
+  --gy-shadow-sm: light-dark(0 4px 16px rgba(21, 55, 45, .06), 0 4px 16px rgba(0, 0, 0, .24));
+  --gy-shadow-lg: light-dark(0 24px 64px rgba(13, 41, 33, .16), 0 24px 64px rgba(0, 0, 0, .48));
+  --gy-page-max: 1460px;
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="system"] { color-scheme: light dark; }
+
+/* ── 共用焦點外框與原生彈窗滾動鎖定 ── */
+:focus-visible {
+  outline: 2.5px solid var(--gy-gold);
+  outline-offset: 2px;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* ── 共用外觀與字級設定彈出選單 ── */
+.gy-prefs-popover,
+.prefs-popover {
+  max-width: min(340px, calc(100vw - 24px));
+  padding: 16px;
+  border: 1px solid var(--gy-line-strong);
+  border-radius: 16px;
+  background: var(--gy-surface-elevated);
+  color: var(--gy-ink);
+  box-shadow: var(--gy-shadow-lg);
+}
+.gy-prefs-popover strong,
+.prefs-popover strong {
+  display: block;
+  font: 700 15px/1.3 var(--gy-serif);
+  color: var(--gy-ink);
+}
+.gy-prefs-popover p,
+.prefs-popover p {
+  margin: 6px 0 12px;
+  color: var(--gy-ink-soft);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.gy-prefs-options,
+.prefs-options {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.gy-prefs-options button,
+.prefs-options button {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--gy-line);
+  border-radius: 10px;
+  background: var(--gy-surface);
+  color: var(--gy-ink);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.gy-prefs-options button:hover,
+.prefs-options button:hover {
+  border-color: var(--gy-gold);
+  background: var(--gy-surface-soft);
+}
+.gy-prefs-options button[aria-pressed="true"],
+.prefs-options button[aria-pressed="true"] {
+  border-color: var(--gy-brand);
+  background: var(--gy-brand);
+  color: var(--gy-brand-on);
+}
+
+/* ── 雙工作台一致的導覽連結底線與 forced-colors 支援 ── */
+.gy-nav-link {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 38px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  color: var(--gy-ink);
+  text-decoration: none;
+  font-size: 13.5px;
+  font-weight: 700;
+  position: relative;
+  white-space: nowrap;
+  transition: background .15s ease, color .15s ease;
+}
+.gy-nav-link:hover {
+  background: var(--gy-surface-soft);
+  color: var(--gy-brand);
+}
+.gy-nav-link[aria-current="page"] {
+  color: var(--gy-gold-deep);
+  background: color-mix(in srgb, var(--gy-gold-soft) 72%, transparent);
+}
+.gy-nav-link[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 10px 3px;
+  border-block-end: 2.5px solid currentColor;
+}
+
+@media (forced-colors: active) {
+  .gy-nav-link[aria-current="page"]::after {
+    border-color: Highlight;
+  }
+}

@@ -60,6 +60,7 @@
     },
     poolSignals: window.POOL_SIGNALS_REGISTRY?.[meetingDate] || null,
     poolPanelHandle: null,
+    trialWindowDays: 60,
   };
   const esc = (x) => String(x ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const scoreText = (x) => Number.isFinite(x) ? x.toFixed(1) : "—";
@@ -929,7 +930,14 @@
   const hasCustomWeights = () => Object.keys(baseWeights).some((k) => Number(customWeights[k]) !== Number(baseWeights[k]));
   const activeChampionShort = () => window.MODEL_BENCHMARK_V1?.activeChampion?.shortLabel || "V9";
   const modelShortLabel = (modelOrKey) => {
-    if (modelOrKey && typeof modelOrKey === "object" && modelOrKey.modelShort) return modelOrKey.modelShort;
+    if (modelOrKey && typeof modelOrKey === "object") {
+      if (modelOrKey.modelShort) return modelOrKey.modelShort;
+      if (modelOrKey.artifact?.modelShort) return modelOrKey.artifact.modelShort;
+      if (modelOrKey.modelKey === "v8") return activeChampionShort();
+      if (modelOrKey.artifact && window.GuayanModelView?.resolveModelShort) {
+        return window.GuayanModelView.resolveModelShort(modelOrKey.artifact, modelOrKey.modelKey === "v991" ? "V9.9.1" : "V7");
+      }
+    }
     const key = typeof modelOrKey === "string" ? modelOrKey : modelOrKey?.modelKey;
     if (key === "v991") return window.MODEL_BENCHMARK_V1?.latestResearch?.shortLabel || "V9.9.1";
     return key === "v8" ? activeChampionShort() : "V7";
@@ -1253,6 +1261,7 @@
     await Promise.all([
       load("v10-full-shadow").then((ok) => ok || load("v10-shadow")),
       load("live-adjust"), load("odds-flow"), load("condition-prep"),
+      window.BARRIER_TRIALS_REGISTRY?.[meetingDate] ? Promise.resolve(true) : load("barrier-trials"),
     ]);
     adviceReady = true;
     const race = currentRace();
@@ -1570,8 +1579,19 @@
             : trainerRunners.length >= 2
             ? `<button type="button" class="sig-action-btn" data-action="stable-modal" data-name="${esc(tName)}">🔍 同倉 ${trainerRunners.length} 匹</button>`
             : "";
+          const trialView = window.GuayanBarrierTrials?.getRunnerTrials
+            ? window.GuayanBarrierTrials.getRunnerTrials(window.BARRIER_TRIALS_REGISTRY?.[meetingDate], race, e, {
+                meetingDate,
+                windowDays: state.trialWindowDays || 60,
+                venueCode: data.source?.venue || race.venue,
+                gear: e.gear || "",
+              })
+            : null;
           const trialCount = Array.isArray(e.sameDistanceTrialWins) ? e.sameDistanceTrialWins.length : 0;
-          const trialBtn = `<button type="button" class="sig-action-btn" data-action="trial-modal" data-race="${race.no}" data-horse="${no}">試閘${trialCount ? ` ${trialCount}` : ""}</button>`;
+          const trialBtnLabel = trialView && trialView.status !== "unavailable"
+            ? trialView.buttonLabel
+            : `試閘${trialCount ? ` ${trialCount}` : ""}`;
+          const trialBtn = `<button type="button" class="sig-action-btn" data-action="trial-modal" data-race="${race.no}" data-horse="${no}">${esc(trialBtnLabel)}</button>`;
           const pTop3 = isTop3Model ? activeModel.inclusion?.[String(no)] : null;
           const modelRow = activeModel.status === "validated"
             ? activeModel.probabilities[String(no)]
@@ -2025,9 +2045,50 @@
     dialog.showModal();
     dialog.querySelector("button").focus();
   }
-  function showTrials(race, no) {
+  function showTrials(race, no, windowDays = state.trialWindowDays || 60) {
     const e = race.entries.find((x) => x.no === Number(no));
     if (!e) return;
+    const bt = window.GuayanBarrierTrials;
+    const winDays = bt?.normalizeWindowDays ? bt.normalizeWindowDays(windowDays) : ([60, 90, 180].includes(Number(windowDays)) ? Number(windowDays) : 60);
+    state.trialWindowDays = winDays;
+    const view = bt?.getRunnerTrials
+      ? bt.getRunnerTrials(window.BARRIER_TRIALS_REGISTRY?.[meetingDate], race, e, {
+          meetingDate,
+          windowDays: winDays,
+          venueCode: data.source?.venue || race.venue,
+          gear: e.gear || "",
+        })
+      : null;
+    if (view) {
+      const windows = bt.VALID_WINDOWS || [60, 90, 180];
+      const tabsHtml = `<div class="classic-trial-tabs" role="tablist" aria-label="試閘時間窗">${windows.map((d) => `<button type="button" role="tab" class="classic-trial-tab" aria-selected="${view.windowDays === d}" data-action="trial-window" data-race="${race.no}" data-horse="${e.no}" data-window="${d}">近 ${d} 日</button>`).join("")}</div>`;
+      const statusHtml = `<div class="classic-trial-status is-${esc(view.status)}"><strong>${esc(view.statusLabel)}</strong>${view.coverageStart && view.coverageEnd ? `<small>涵蓋期：${esc(view.coverageStart)} 至 ${esc(view.coverageEnd)}${view.retrospective ? " · 回溯封存" : ""}</small>` : ""}${view.identityNote ? `<small>${esc(view.identityNote)}</small>` : ""}</div>`;
+      const recentHtml = view.recentTwo.length ? `<div class="drawer-section"><h4>最近試閘摘要（近 ${view.windowDays} 日共 ${esc(view.countDisplay)}）</h4><div class="classic-trial-cards">${view.recentTwo.map((t) => `<article class="classic-trial-card${t.withdrawn ? " is-withdrawn" : ""}">
+        <div class="classic-trial-head"><strong>${esc(t.trialDate)}（賽前 ${t.daysBeforeMeeting} 日 · 第${esc(t.batchNo ?? "?")}組）</strong><span>${esc(t.displayPlacing)}${t.displayMargin && t.displayMargin !== "—" ? ` · ${esc(t.displayMargin)}` : ""}</span></div>
+        <div class="classic-trial-meta">${esc(t.displayTrack)} ${esc(t.displayDistance)} · ${esc(t.displayGoing)} · 檔 ${esc(t.displayDraw)} · 騎師 ${esc(t.displayJockey)} · 配備 ${esc(t.displayGear)} · 走位 ${esc(t.displayPositions)}${t.positionGainLabel ? `（${esc(t.positionGainLabel)}）` : ""} · 時間 ${esc(t.displayTime)}</div>
+        ${t.batchWinnerName ? `<div class="classic-trial-sub">同組頭馬：${esc(t.batchWinnerName)}${t.batchWinnerTime ? `（${esc(t.batchWinnerTime)}）` : ""}</div>` : ""}
+        ${t.tags.length ? `<div class="classic-trial-tags">${t.tags.map((tag) => `<span class="sig-badge blue">${esc(tag)}</span>`).join("")}</div>` : ""}
+        ${t.comment ? `<p class="panel-note">${esc(t.comment)}</p>` : ""}
+        ${t.officialUrl ? `<a class="classic-trial-link" href="${esc(t.officialUrl)}" target="_blank" rel="noopener noreferrer">查看馬會官方試閘頁 ↗</a>` : ""}
+      </article>`).join("")}</div></div>` : "";
+      const tableHtml = view.trials.length ? `<div class="drawer-section"><h4>完整試閘明細（近 ${view.windowDays} 日）</h4><div class="table-wrap"><table><thead><tr><th>日期／組別</th><th>場地／途程</th><th>名次／距離</th><th>走位／進退</th><th>時間</th><th>騎師／配備</th><th>組別頭馬與分段</th><th>評語</th></tr></thead><tbody>
+        ${view.trials.map((t) => `<tr${t.withdrawn ? ' class="is-withdrawn"' : ""}><td>${esc(t.trialDate)}<br><small>賽前${t.daysBeforeMeeting}日·第${esc(t.batchNo ?? "?")}組</small></td><td>${esc(t.displayTrack)} ${esc(t.displayDistance)}<br><small>${esc(t.displayGoing)}</small></td><td>${esc(t.displayPlacing)}<br><small>${esc(t.displayMargin)}</small></td><td>${esc(t.displayPositions)}${t.positionGainLabel ? `<br><small>${esc(t.positionGainLabel)}</small>` : ""}</td><td>${esc(t.displayTime)}</td><td>${esc(t.displayJockey)}<br><small>${esc(t.displayGear)}${t.gearDiff?.changed && t.gearDiff.label ? ` · ${esc(t.gearDiff.label)}` : ""}</small></td><td>${t.batchWinnerName ? `${esc(t.batchWinnerName)} ${esc(t.batchWinnerTime || "")}` : "—"}${Array.isArray(t.batchSectionals) && t.batchSectionals.length ? `<br><small>組別分段（非單駒）：${esc(t.batchSectionals.join(" / "))}</small>` : ""}</td><td>${esc(t.displayComment)}${t.officialUrl ? `<br><a href="${esc(t.officialUrl)}" target="_blank" rel="noopener noreferrer">官方頁 ↗</a>` : ""}</td></tr>`).join("")}
+      </tbody></table></div></div>` : "";
+      const pdfSupp = view.pdfSameDistanceWins.length ? `<div class="drawer-section"><h4>PDF 馬簿同程試閘勝出紀錄（獨立補充，不併入官方總次數）</h4><div class="table-wrap"><table><thead><tr><th>日期</th><th>途程</th><th>走位</th><th>時間</th><th>場地</th><th>騎師</th></tr></thead><tbody>
+        ${view.pdfSameDistanceWins.map((p) => `<tr><td>${esc(p.date)}</td><td>${esc(p.distanceM)}m</td><td>${esc(p.runningPos)}</td><td>${esc(p.time)}</td><td>${esc(p.going)}</td><td>${esc(p.jockey)}</td></tr>`).join("")}
+      </tbody></table></div></div>` : "";
+      dialog.innerHTML = `<div class="drawer-card"><button class="drawer-close" data-action="close-dialog" aria-label="關閉試閘明細">×</button>
+        <div class="eyebrow">OFFICIAL BARRIER TRIALS · RACE ${race.no}</div><h1 id="horse-title" class="drawer-title">${e.no}號 ${esc(e.name)} · 官方試閘明細</h1>
+        ${tabsHtml}
+        ${statusHtml}
+        ${recentHtml}
+        ${tableHtml}
+        ${pdfSupp}
+      </div>`;
+      if (!dialog.open) dialog.showModal();
+      dialog.querySelector(".classic-trial-tab[aria-selected='true']")?.focus?.() || dialog.querySelector("button")?.focus?.();
+      return;
+    }
     const trials = Array.isArray(e.sameDistanceTrialWins) ? e.sameDistanceTrialWins : (Array.isArray(e.trials) ? e.trials : []);
     dialog.innerHTML = `<div class="drawer-card"><button class="drawer-close" data-action="close-dialog" aria-label="關閉試閘明細">×</button>
       <div class="eyebrow">BARRIER TRIALS · RACE ${race.no}</div><h1 id="horse-title" class="drawer-title">${e.no}號 ${esc(e.name)} · 試閘明細</h1>
@@ -2150,7 +2211,35 @@
     };
   }
   function validateTop3Artifact(race, artifact) {
-    const raceArtifact = artifact?.races?.find((item) => item.raceId === rid(race));
+    const raceArtifact = artifact?.races?.find((item) => item.raceId === rid(race) || Number(item.raceNo) === Number(race.no));
+    if (window.GuayanModelView?.validateV991Artifact) {
+      const checked = window.GuayanModelView.validateV991Artifact(race, artifact, meetingDate);
+      if (!checked.ok) {
+        return { status: "unavailable", reason: checked.reason, artifact: artifact || null, modelKey: "v991" };
+      }
+      const inclusionByNo = Object.fromEntries([...checked.pTop3ByNo.entries()].map(([no, p]) => [String(no), p]));
+      const rankByNo = new Map([...checked.rankByNo.entries()].map(([no, rk]) => [String(no), rk]));
+      return {
+        status: "top3",
+        modelKey: "v991",
+        artifact,
+        raceArtifact,
+        modelVersion: checked.modelVersion || "V9.9.1-joint-form96",
+        modelShort: checked.label || "V9.9.1",
+        inclusion: inclusionByNo,
+        pick: checked.pick,
+        pickSet: new Set(checked.pick),
+        rankByNo,
+        setScore: Number(checked.setScore),
+        validation: artifact.validation || {},
+        trainingCutoff: checked.trainingCutoff || "2026-12-13",
+        calibrationStatus: "research_top3",
+        probabilities: {},
+        availableModels: ["v991"],
+        modelLossByKey: {},
+        oosWinLogLoss: null,
+      };
+    }
     const active = race.entries.filter((entry) => entry.entryStatus !== "withdrawn");
     const expected = new Set(active.map((entry) => String(engine.fact(entry, "no"))));
     if (!artifact || artifact.meetingDate !== meetingDate || !raceArtifact) {
@@ -2708,6 +2797,14 @@
     if (state.notice) document.getElementById("live-status").textContent = state.notice;
     document.title = `${race ? `第 ${race.no} 場 · ` : ""}${meetingDate} ${venue} · 谷研`;
     document.getElementById("meeting-meta").textContent = `${venue} · ${data.races.length} 場`;
+    const wbLink = document.getElementById("classic-workbench-link");
+    if (wbLink) {
+      wbLink.href = `workbench.html?meeting=${encodeURIComponent(meetingDate)}${race ? `#race/${race.no}` : ""}`;
+    }
+    const mktLink = document.getElementById("classic-market-link");
+    if (mktLink) {
+      mktLink.href = `workbench.html?meeting=${encodeURIComponent(meetingDate)}#market`;
+    }
     const cleanSourceFile = String(data.source.file || "").split(/[\\/]/).pop() || String(data.source.file || "");
     document.getElementById("source-footer").textContent = `資料截點：${data.source.capturedAt} · 來源：${cleanSourceFile}`;
   }
@@ -3154,6 +3251,10 @@
       const selected = data.races.find((r) => r.no === Number(target.dataset.race));
       if (selected) showTrials(selected, target.dataset.horse);
     }
+    if (action === "trial-window") {
+      const selected = data.races.find((r) => r.no === Number(target.dataset.race));
+      if (selected) showTrials(selected, target.dataset.horse, Number(target.dataset.window));
+    }
     if (action === "close-dialog") dialog.close();
     if (action === "reset-weights") {
       customWeights = { ...baseWeights };
@@ -3207,6 +3308,9 @@
       };
       download(`research-${meetingDate}-r${race.no}.json`, JSON.stringify(out, null, 2));
     }
+  });
+  dialog.addEventListener("close", () => {
+    dialog.returnValue = "";
   });
   let dialogPress = null;
   if (typeof HTMLDialogElement === "undefined" || !("closedBy" in HTMLDialogElement.prototype)) {

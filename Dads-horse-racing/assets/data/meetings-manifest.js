@@ -1,4 +1,3 @@
-/* Generated from data/meetings-manifest.json. Do not edit manually. */
 window.MEETINGS_MANIFEST = {
   "schemaVersion": "meetings-manifest-v1",
   "meetings": [
@@ -94,7 +93,8 @@ window.MEETINGS_MANIFEST = {
       "hasV7Prospective": false,
       "hasV8Prospective": true,
       "hasV991Prospective": true,
-      "hasOfficialGear": true
+      "hasOfficialGear": true,
+      "hasBarrierTrials": true
     },
     {
       "date": "2026-12-23",
@@ -111,7 +111,8 @@ window.MEETINGS_MANIFEST = {
       "hasV7Prospective": false,
       "hasV8Prospective": true,
       "hasV991Prospective": true,
-      "hasOfficialGear": true
+      "hasOfficialGear": true,
+      "hasBarrierTrials": true
     },
     {
       "date": "2026-12-26",
@@ -128,7 +129,8 @@ window.MEETINGS_MANIFEST = {
       "hasV7Prospective": false,
       "hasV8Prospective": true,
       "hasV991Prospective": true,
-      "hasOfficialGear": false
+      "hasOfficialGear": false,
+      "hasBarrierTrials": true
     },
     {
       "date": "2026-12-29",
@@ -145,7 +147,8 @@ window.MEETINGS_MANIFEST = {
       "hasV7Prospective": false,
       "hasV8Prospective": true,
       "hasV991Prospective": true,
-      "hasOfficialGear": true
+      "hasOfficialGear": true,
+      "hasBarrierTrials": true
     }
   ]
 };

@@ -120,7 +120,7 @@
     return null;
   }
 
-  function buildPoolMarketMap(context, raceNo, pool, placeSlots = 3) {
+  function buildPoolMarketMap(context, raceNo, pool, placeSlots = 3, { includeQuoteTime = false } = {}) {
     const snaps = context?.snapshots;
     if (!Array.isArray(snaps)) return new Map();
     const quotes = new Map();
@@ -134,7 +134,7 @@
       const ts = String(snap.capturedAt || snap.asOf || "");
       const prev = quotes.get(hno);
       if (!prev || ts >= prev.ts) {
-        quotes.set(hno, { ts, odds });
+        quotes.set(hno, {ts, odds, snap});
       }
     }
     if (!quotes.size) return new Map();
@@ -146,9 +146,21 @@
       out.set(hno, {
         odds: entry.odds,
         implied: sumInv > 0 ? clamp((mass * (1 / entry.odds)) / sumInv, 0.001, 0.999) : null,
+        ...(includeQuoteTime && {quoteTime: marketQuoteTime(entry.snap)}),
       });
     }
     return out;
+  }
+
+  // Display metadata only: keep the clocks of the exact winning snapshot.
+  function marketQuoteTime(snap) {
+    for (const key of ['asOf', 'capturedAt']) {
+      const instant = adviceInstant(snap[key]);
+      if (instant !== null) {
+        return {source: key, ms: Number(instant / 1000000n)};
+      }
+    }
+    return null;
   }
 
   function parsePairSelectionKey(rawKey) {
@@ -375,8 +387,8 @@
     return { ...input, meeting: { ...meeting, races }, v9: { ...v9, races: races.map(r => models.get(r.no)) } };
   }
 
-  // v3 only. Parse whole seconds and the fraction separately so browsers without
-  // Temporal cannot round a future tick down onto the decision boundary.
+  // Shared by v3 decision-time checks and cal-v2 quote display (not pricing).
+  // Parse fractions separately so a future tick cannot round down to the cutoff.
   function adviceInstant(value) {
     if (typeof value !== "string") return null;
     const match = /^(\d{4}-\d\d-\d\d)T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
@@ -792,7 +804,26 @@
       a.raceNo - b.raceNo || a.horses[0] - b.horses[0] || (a.horses[1] || 0) - (b.horses[1] || 0);
   }
 
-  function shadowPool(race, pool, probability, runners, maxAge) {
+  // Read the actual gate decisions before ranking: a clipped watchlist is
+  // neither the population nor the denominator for a discount study.
+  function researchGate(reject, hold, missingResonanceInput) {
+    const blockers = [...reject, ...hold];
+    const basic = ["NO_RESONANCE", "LOW_PROB", "DUAL_FLOOR", "ODDS_RANGE", "DRIFT"];
+    const raw = ["LOW_EV", "LOW_DEVIG"];
+    const bounds = ["LOW_EV_BOUND", "LOW_DEVIG_BOUND"];
+    const unknown = blockers.filter(code => !Object.hasOwn(SHADOW_REASONS, code));
+    const missing = missingResonanceInput ||
+      blockers.some(code => !basic.includes(code) && !raw.includes(code) && !bounds.includes(code));
+    const basicPass = !missing && !basic.some(code => blockers.includes(code));
+    const rawPass = basicPass && !raw.some(code => blockers.includes(code));
+    const [ev, devig] = bounds.map(code => blockers.includes(code));
+    const block = !rawPass ? null : ev && devig ? "both" : ev ? "ev" : devig ? "devig" : null;
+    const category = missing ? "missing" : !basicPass ? "basic" : !rawPass ? "raw" : block ? "blocked" : "passed";
+    return { category, block, basicPass, rawPass, discountedPass: category === "passed",
+      missingResonanceInput, unknown };
+  }
+
+  function shadowPool(race, pool, probability, runners, maxAge, research) {
     const book = race.pools[pool];
     const rule = SHADOW_POOLS[pool];
     const field = pool === "PLA" ? "pPlace" : "pWin";
@@ -814,6 +845,10 @@
       const resonant = pair && race.v10PairKeys.includes(key) && horses.every((no) => race.v991Pick.includes(no));
       const driftGuarded = horses.some((no) => race.driftHorseNos.includes(no));
       const { risks, ...confidence } = shadowConfidence(legs, field, decisionQuote, book.coverage, maxAge, marketReuse);
+      if (research?.noDiscount) {
+        confidence.confidenceScore = 1;
+        confidence.hPrep = 0;
+      }
       // Deterministic risk discount, not a statistical confidence interval.
       const pLow = finite(pCal) ? pCal * confidence.confidenceScore : null;
       const ev = finite(pCal) && odds !== null ? pCal * odds - 1 : null;
@@ -847,6 +882,17 @@
         pCal, pLow, implied, odds, calibrated: calibrated && finite(pCal), reasonCodes,
         confidenceScore: finite(pCal) ? confidence.confidenceScore : null,
       };
+      if (research) {
+        const gate = researchGate(reject, hold, pair && research.missingResonanceInput);
+        research.rows.push({
+          id: `R${race.raceNo}-${pool}-${key}`, raceNo: race.raceNo, decisionAt: race.decisionAt,
+          pool, selectionKey: key, horses, ...probabilities[key], ...gate,
+          ev, devigEdge, evLowerBound, devigLowerBound, ageSeconds: decisionQuote?.ageSeconds ?? null,
+          hModel: finite(pCal) ? confidence.hModel : null, hQuote: confidence.hQuote, hPrep: confidence.hPrep,
+          stakeHkd: 0, shadowOnly: true, enabled: false,
+        });
+        if (gate.unknown.length) throw new Error(`Unclassified shadow gate: ${gate.unknown.join(",")}`);
+      }
       if (reject.length) continue;
       const row = {
         id: `R${race.raceNo}-${pool}-${key}`, raceNo: race.raceNo, decisionAt: race.decisionAt,
@@ -882,12 +928,29 @@
 
   // Only normalized fields may reach shadow diagnostics. No cal-v2 fallback.
   function buildMeetingAdviceShadow(input = {}, opts = {}) {
+    return buildShadow(input, opts);
+  }
+
+  function buildShadowResearch(input, { noDiscount = false } = {}) {
+    const research = { rows: [], noDiscount };
+    const plan = buildShadow(input, {}, research);
+    return { ...plan, researchRows: research.rows, researchArm: noDiscount ? "B" : "A" };
+  }
+
+  function buildShadow(input, opts, research) {
     const { date, venue, maxQuoteAgeSeconds, races } = normalizeAdviceInput(input, opts);
     const items = [];
     const watchlist = [];
     const raceSummaries = races.map((race) => {
       const { raceNo, decisionAt, diagnostics, activeHorseNos, scratchedHorseNos, placeSlots } = race;
       const runners = new Map(race.runners.map((r) => [r.horseNo, r]));
+      if (research) {
+        const at = adviceInstant(decisionAt);
+        const pairs = adviceRaceAt(input.v10Shadow, raceNo, at)?.quinellaPairs;
+        const pick = adviceRaceAt(input.v991, raceNo, at)?.pick;
+        research.missingResonanceInput = !pairs || !Object.keys(pairs).length ||
+          !Array.isArray(pick) || pick.length < 2;
+      }
       const evaluate = shadowProbabilities(race);
       const pools = {};
       const probabilities = {};
@@ -895,7 +958,7 @@
       let itemCount = 0;
       let watchlistCount = 0;
       for (const pool of Object.keys(SHADOW_POOLS)) {
-        const result = shadowPool(race, pool, evaluate[pool], runners, maxQuoteAgeSeconds);
+        const result = shadowPool(race, pool, evaluate[pool], runners, maxQuoteAgeSeconds, research);
         pools[pool] = result.summary;
         probabilities[pool] = result.probabilities;
         for (const [code, count] of Object.entries(result.summary.reasonCounts)) {
@@ -1434,6 +1497,7 @@
       raceSummaries.push({
         raceNo: rno,
         status: raceItems.length ? "bet" : "skip",
+        hasMarketQuotes: hasActiveQuotes(entryByNo, winMkt, plaMkt, qinMkt, qplMkt),
         itemCount: raceItems.length,
         watchlistCount: raceWatch.length,
         skipReason,
@@ -2014,6 +2078,32 @@
     };
   }
 
+  function hasActiveQuotes(active, win, pla, qin, qpl) {
+    for (const no of active.keys()) {
+      if (win.has(no) || pla.has(no)) return true;
+    }
+    for (const market of [qin, qpl]) {
+      for (const key of market.keys()) {
+        if (key.split("-").every(no => active.has(Number(no)))) return true;
+      }
+    }
+    return false;
+  }
+
+  // For races omitted by prepareUiAdviceInput, check prices without requiring a prediction.
+  function hasUnmodelledQuotes({ meeting, context, liveAdjust }, summaries = []) {
+    if (!context?.snapshots?.length || context.meetingId !== meeting?.source?.meetingId) return false;
+    const covered = new Set(summaries.map(r => r.raceNo));
+    return meeting.races.some(race => {
+      const rno = race.no;
+      if (covered.has(rno)) return false;
+      const live = liveAdjust?.races?.[rno]?.runners;
+      const active = new Set(race.entries.map(runnerNoOf).filter(no => !live?.[no]?.scratched));
+      return hasActiveQuotes(active, buildPoolMarketMap(context, rno, "WIN"), buildPoolMarketMap(context, rno, "PLA"),
+        buildPairMarketMap(context, rno, "QIN"), buildPairMarketMap(context, rno, "QPL"));
+    });
+  }
+
   /**
    * 派生全站統一「重點馬清單」（供主工作台頂部重點條共用，100% 同源、零矛盾）。
    * 優先列示正式獨贏／位置達標馬；若尚有空位（或全日僅連贏／位置Q 達標），補入正式組合池達標共振馬。
@@ -2097,7 +2187,7 @@
     const v10Probs = raceProbMap(input.v10Shadow, rno) || {};
     const hasV10 = Object.keys(v10Probs).length > 0;
     const activeEntries = entries.filter((e) => !liveRace[String(runnerNoOf(e))]?.scratched);
-    const winMkt = buildPoolMarketMap(input.context, rno, "WIN", 1);
+    const winMkt = buildPoolMarketMap(input.context, rno, 'WIN', 1, {includeQuoteTime: opts.includeQuoteTime});
 
     const rawWinMap = new Map();
     for (const entry of activeEntries) {
@@ -2137,6 +2227,11 @@
       const ev = finite(pCal) && finite(odds) ? pCal * odds - 1 : null;
       const flow = flowRunners[String(no)] || null;
       const betInfo = betByHorse.get(no) || null;
+      const live = liveRace[String(no)] || null;
+      const hasLiveAdjust = finite(live?.pWin);
+      const sourceMode = hasV10
+        ? (hasLiveAdjust ? "dual_live" : "dual")
+        : (hasLiveAdjust ? "single_live" : "single");
 
       let status = "skip";
       let statusLabel = "觀望";
@@ -2163,8 +2258,11 @@
         pRaw,
         odds,
         implied,
+        ...(opts.includeQuoteTime && {quoteTime: mkt?.quoteTime ?? null}),
         ev: betInfo && finite(betInfo.maxEv) && (!finite(ev) || betInfo.maxEv > ev) ? betInfo.maxEv : ev,
         winEv: ev,
+        sourceMode,
+        hasLiveAdjust,
         flowSignal: flow?.signal || null,
         flowBadge: flow?.badgeText || null,
         status,
@@ -2249,6 +2347,7 @@
   }
 
   return {
+    ...(typeof module === "object" && module.exports ? { buildShadowResearch } : {}),
     CALIBRATION_V3,
     CALIBRATION_V2,
     CALIBRATION_V1,
@@ -2269,6 +2368,7 @@
     settleAdvicePlan,
     settleAdviceSimulation,
     deriveFocusRunners,
+    hasUnmodelledQuotes,
     deriveRaceMarketBoard,
     deriveRaceQuinellaView,
     formatAdviceSlipText,

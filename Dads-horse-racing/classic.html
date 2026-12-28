@@ -9,6 +9,7 @@
   <script src="assets/js/theme-init.js"></script>
   <title>谷研 · 進階研究工具</title>
   <meta name="description" content="香港賽馬多賽日本地 PDF 研究分析工具">
+  <link rel="stylesheet" href="assets/css/guayan-tokens.css">
   <link rel="stylesheet" href="assets/css/app.css">
   <link rel="stylesheet" href="assets/css/pool-panel.css">
 </head>
@@ -16,40 +17,44 @@
   <div class="app-shell">
     <header class="topbar">
       <a class="brand" id="brand-home" href="#/" data-action="home" aria-label="回到主頁">
-        <span class="brand-mark">谷</span>
-        <div>
-          <div class="eyebrow">LOCAL RESEARCH DESK</div>
-          <h1>香港賽馬預測分析</h1>
+        <span class="brand-mark" aria-hidden="true">谷</span>
+        <div class="brand-copy">
+          <h1>谷研</h1>
+          <small>進階研究工具</small>
         </div>
       </a>
+      <nav class="classic-site-nav" aria-label="雙工作台導覽">
+        <a class="gy-nav-link" id="classic-workbench-link" href="workbench.html">馬簿速覽</a>
+        <a class="gy-nav-link" id="classic-market-link" href="workbench.html#market">賠率與值博</a>
+        <a class="gy-nav-link" href="#/" data-action="home" aria-current="page">進階工具</a>
+      </nav>
       <div class="topbar-meta">
-        <a class="ghost-btn" href="workbench.html">← 新版工作台</a>
-        <span class="status-dot"></span>
-        <span>本地快照</span>
-        <span class="meta-sep">·</span>
-        <label for="meeting-select">賽日</label>
-        <select id="meeting-select" class="select">
-          <option value="2026-10-07">2026-10-07</option>
-          <option value="2026-10-25">2026-10-25</option>
-          <option value="2026-12-09">2026-12-09</option>
-          <option value="2026-12-13">2026-12-13</option>
-          <option value="2026-12-16">2026-12-16</option>
-          <option value="2026-12-20" selected>2026-12-20</option>
-        </select>
-        <span id="meeting-meta"></span>
+        <span class="status-dot" aria-hidden="true"></span>
+        <label class="classic-date-picker" for="meeting-select">
+          <span>賽日</span>
+          <select id="meeting-select" class="select" aria-label="選擇賽日">
+            <option value="2026-10-07">2026-10-07</option>
+            <option value="2026-10-25">2026-10-25</option>
+            <option value="2026-12-09">2026-12-09</option>
+            <option value="2026-12-13">2026-12-13</option>
+            <option value="2026-12-16">2026-12-16</option>
+            <option value="2026-12-20">2026-12-20</option>
+          </select>
+        </label>
+        <span id="meeting-meta" class="classic-meeting-meta"></span>
         <button class="ghost-btn font-scale-trigger" id="font-scale-btn" type="button" data-action="toggle-font-scale" aria-pressed="false" aria-label="切換清晰大字模式">大字</button>
-        <button class="ghost-btn theme-trigger" type="button" popovertarget="desk-prefs-popover" aria-label="開啟外觀設定">設定</button>
-        <div id="desk-prefs-popover" class="prefs-popover" popover>
+        <button class="ghost-btn theme-trigger" type="button" popovertarget="desk-prefs-popover" aria-label="開啟外觀設定">外觀</button>
+        <div id="desk-prefs-popover" class="prefs-popover gy-prefs-popover" popover>
           <strong>外觀與字級</strong>
-          <p>高對比淺色為主，可自由切換深色與舒適大字。</p>
-          <div class="prefs-options">
-            <button type="button" class="ghost-btn" data-theme-choice="light">清晰淺色</button>
-            <button type="button" class="ghost-btn" data-theme-choice="dark">護眼深色</button>
-            <button type="button" class="ghost-btn" data-theme-choice="system">跟隨系統</button>
+          <p>雙工作台同步套用谷研馬會編輯風，自由切換深淺色與大字。</p>
+          <div class="prefs-options gy-prefs-options">
+            <button type="button" class="ghost-btn" data-theme-choice="light" aria-pressed="false">清晰淺色</button>
+            <button type="button" class="ghost-btn" data-theme-choice="dark" aria-pressed="false">護眼深色</button>
+            <button type="button" class="ghost-btn" data-theme-choice="system" aria-pressed="false">跟隨系統</button>
           </div>
-          <div class="prefs-options" style="margin-top:8px">
-            <button type="button" class="ghost-btn" data-font-scale-choice="normal">標準字級</button>
-            <button type="button" class="ghost-btn" data-font-scale-choice="large">大字舒適</button>
+          <div class="prefs-options gy-prefs-options" style="margin-top:8px">
+            <button type="button" class="ghost-btn" data-font-scale-choice="normal" aria-pressed="false">標準字級</button>
+            <button type="button" class="ghost-btn" data-font-scale-choice="large" aria-pressed="false">大字舒適</button>
           </div>
         </div>
       </div>
@@ -83,6 +88,8 @@
   <script src="assets/data/ihorse-public-reference.js"></script>
   <script src="assets/data/sheet-history.js"></script>
   <script src="assets/data/trackwork-gear-signals.js"></script>
+  <script src="assets/js/barrier-trials.js"></script>
+  <script src="assets/js/model-view.js"></script>
   <script src="assets/js/meeting-selector.js"></script>
 </body>
 </html>

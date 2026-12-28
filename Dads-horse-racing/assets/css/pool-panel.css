@@ -1,9 +1,9 @@
 .pool-panel {
-  --pool-bg: var(--card, var(--wb-surface, #fffdf8));
-  --pool-soft: var(--card-tinted, var(--wb-surface-soft, #faf6ec));
-  --pool-ink: var(--ink, var(--wb-ink, #15372d));
-  --pool-muted: var(--ink-soft, var(--wb-muted, #6e786f));
-  --pool-line: var(--line, var(--wb-line, #ddd4c1));
+  --pool-bg: var(--gy-surface, var(--card, var(--wb-surface, #fffdf8)));
+  --pool-soft: var(--gy-surface-soft, var(--card-tinted, var(--wb-surface-soft, #faf6ec)));
+  --pool-ink: var(--gy-ink, var(--ink, var(--wb-ink, #15372d)));
+  --pool-muted: var(--gy-muted, var(--ink-soft, var(--wb-muted, #607067)));
+  --pool-line: var(--gy-line, var(--line, var(--wb-line, #ddd4c1)));
   display: grid;
   gap: 9px;
   min-width: 0;
