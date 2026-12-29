@@ -1078,6 +1078,7 @@
     const v991StatusText = v991Overlay
       ? `${meetingDate} ${venue}排位快照已套用此模型。cutoff ${v991Cutoff}。`
       : `${meetingDate} ${venue}排位快照尚未載入此模型。`;
+    const meetingAdvice = computeMeetingAdviceForClassic();
     return `<section class="hero">
       <div class="hero-copy"><div class="hero-kicker">${esc(venue)} · ${esc(data.source.course)} · ${esc(meetingDate)}</div>
         <h2>每一個排名，<br>都看得到依據。</h2>
@@ -1087,6 +1088,7 @@
       <div class="hero-side"><div class="eyebrow">YOUR LOCAL RESEARCH DESK</div><div class="hero-counts"><div><strong>${data.races.length}</strong><span>場${esc(venue)}賽事</span></div><div><strong>${entryCount}</strong><span>匹正選馬快照</span></div></div><p class="panel-note">可外部請求 · 但不連接真實投注<br>${data.source.status === "public_racecard_html_imported" ? "公開排位表 HTML 本機快取 · 無分段明細" : "PDF 文字層核對 · 圖像跑法待覆核"}</p></div>
       </section>
       <div class="toolbar"><div><div class="eyebrow">MEETING OVERVIEW</div><h3>${esc(meetingDate)} · ${esc(venue)} · ${data.races.length} 場</h3></div><span class="toolbar-label">${esc(overviewModelLabel)}</span></div>
+      ${renderClassicOverviewAdvicePanel(meetingAdvice)}
       ${renderWetRunnersFinder()}
       <section class="race-grid">${data.races.map((race) => {
         const result = engine.analyze(race, "normal", { weights: customWeights, asOf: data.source.capturedAt });
@@ -1101,6 +1103,13 @@
         const metaTags = hasClassAndDistInTitle
           ? `<span class="tag muted">${esc(race.track || data.source.course || venue)}</span><span class="tag muted">${race.entries.length} 匹</span>`
           : `<span class="tag">${esc(race.className)}</span><span class="tag muted">${race.distance} 米</span>`;
+        const raceAdviceItems = meetingAdvice ? meetingAdvice.items.filter((i) => Number(i.raceNo) === Number(race.no) && i.enabled && i.stakeHkd > 0) : [];
+        const raceAdviceStake = raceAdviceItems.reduce((s, i) => s + i.stakeHkd, 0);
+        const raceAdviceStrip = meetingAdvice
+          ? (raceAdviceItems.length
+            ? `<div class="classic-race-advice-strip is-bet"><strong>✓ 出擊 ${raceAdviceItems.length} 注 · HK$${raceAdviceStake}</strong><span>${esc(raceAdviceItems.map((i) => `[${i.poolLabel}] ${i.selectionText}`).join(" · "))}</span></div>`
+            : `<div class="classic-race-advice-strip is-skip"><span>cal-v2.1 觀望（無達標 ~3x 正 EV）</span></div>`)
+          : "";
         return `<article class="race-card"><div class="race-head"><div class="race-no">${String(race.no).padStart(2, "0")}</div><span class="race-time">${esc(race.time)}</span></div>
           <h3 class="race-name">${esc(race.name)}</h3><div class="race-meta">${metaTags}<span class="tag ${usingModel ? "" : "muted"}">${usingModel ? (isTop3Model ? `${modelShort} 三駒模型` : `${modelShort} 模型齊備`) : `${result.results.length}／${race.entries.length} 匹可分析`}</span></div>
           <hr class="card-rule"><div class="mini-list">${topRows.map((row, i) => {
@@ -1111,6 +1120,7 @@
               : scoreText(row.item.score);
             return `<div class="mini-row"><span class="rank-pill ${i ? "alt" : ""}" title="模型第 ${rankNum} 選">${rankNum}</span><div class="mini-runner"><div class="mini-runner-title"><span class="mini-saddle-no">#${row.no}</span><span class="mini-horse-name">${esc(row.name)}</span></div><div class="odds-badges">${badge("獨贏", latest[`WIN:${row.no}`]?.quote?.value?.value)}${badge("位置", latest[`PLA:${row.no}`]?.quote?.value?.value)}</div></div><span class="mini-score">${rightMetric}</span></div>`;
           }).join("") || '<p class="panel-note">資料不足，未有有效排名。</p>'}</div>
+          ${raceAdviceStrip}
           <a class="card-action" href="#${racePath(race)}">開啟第 ${race.no} 場研究工作台 <span aria-hidden="true">↗</span></a></article>`;
       }).join("")}</section>
       <details class="panel benchmark-panel benchmark-drawer">
@@ -1264,8 +1274,11 @@
       window.BARRIER_TRIALS_REGISTRY?.[meetingDate] ? Promise.resolve(true) : load("barrier-trials"),
     ]);
     adviceReady = true;
-    const race = currentRace();
-    if (race && window.MeetingSelector.requestedDate() === meetingDate) refreshAdviceCard(race);
+    if (window.MeetingSelector.requestedDate() === meetingDate) {
+      const race = currentRace();
+      if (race) refreshAdviceCard(race);
+      else render();
+    }
   }
 
   const advicePrefsKey = `guayan_advice_v1_${meetingDate}`;
@@ -1280,8 +1293,23 @@
     } catch { /* Storage is optional on file://. */ }
     return prefs;
   }
-
-  function computeRaceAdviceSummary(race) {
+  function saveClassicAdvicePrefs(patch = {}) {
+    const cur = classicAdvicePrefs();
+    const nextBudget = patch.totalBudget != null
+      ? Math.min(50000, Math.max(50, Math.floor(Number(patch.totalBudget) || cur.totalBudget)))
+      : cur.totalBudget;
+    const nextMode = ["flat", "tiered", "capped"].includes(patch.mode) ? patch.mode : cur.mode;
+    const nextDisabled = patch.disabledIds != null ? patch.disabledIds : cur.disabledIds;
+    try {
+      window.localStorage?.setItem(advicePrefsKey, JSON.stringify({
+        budget: nextBudget,
+        mode: nextMode,
+        disabledIds: nextDisabled,
+        inherited: false,
+      }));
+    } catch { /* Storage is optional on file://. */ }
+  }
+  function computeMeetingAdviceForClassic() {
     const eng = window.GuayanBettingAdvice;
     if (!adviceReady || !eng?.prepareUiAdviceInput || window.MeetingSelector.requestedDate() !== meetingDate) return null;
     const input = eng.prepareUiAdviceInput({
@@ -1293,17 +1321,75 @@
       oddsFlow: window.ODDS_FLOW_REGISTRY?.[meetingDate] ?? null,
       conditionPrep: window.CONDITION_PREP_REGISTRY?.[meetingDate] ?? null,
     });
-    if (!input?.meeting.races.includes(race)) return null;
+    if (!input) return null;
     try {
       const raw = eng.buildMeetingAdvicePlan(input);
       if (raw.date !== meetingDate || raw.shadowOnly || raw.calibration?.version !== eng.CALIBRATION_V2.version) return null;
-      const plan = eng.allocateStakes(raw, classicAdvicePrefs());
-      const here = row => row.raceNo === race.no;
-      const summary = plan.raceSummaries.find(here);
-      if (!summary) return null;
-      const items = plan.items.filter(row => here(row) && row.enabled && row.stakeHkd > 0);
-      return { plan, summary, items, watch: plan.watchlist.filter(here) };
+      let plan = eng.allocateStakes(raw, classicAdvicePrefs());
+      const post = window.POSTRACE_DATA && window.POSTRACE_DATA.date === meetingDate ? window.POSTRACE_DATA : null;
+      if (post && typeof eng.settleAdvicePlan === "function") {
+        plan = eng.settleAdvicePlan(plan, post);
+      }
+      return plan;
     } catch { return null; }
+  }
+  function renderClassicOverviewAdvicePanel(plan) {
+    if (!plan) return "";
+    const eng = window.GuayanBettingAdvice;
+    const cal = plan.calibration || eng?.CALIBRATION_V2 || { shortLabel: "cal-v2.1 穩健 ~3x", qinMaxOdds: 6.5 };
+    const calLabel = cal.shortLabel || "cal-v2.1 穩健 ~3x";
+    const calSummary = eng?.formatCalibrationSummaryText ? eng.formatCalibrationSummaryText(cal) : "";
+    const modeDefs = [["flat", "平注 1u"], ["tiered", "信心分級 1u–2u"], ["capped", "保守封頂"]];
+    const itemsHtml = plan.items.length
+      ? `<div class="classic-advice-list">${plan.items.map((row) => {
+        const beTxt = Number.isFinite(row.odds) && row.odds > 1 ? ` · 打和 ${(100 / row.odds).toFixed(1)}%` : "";
+        return `<label class="classic-advice-row${row.enabled ? "" : " is-disabled"}">
+          <input type="checkbox" data-classic-advice-toggle="${esc(row.id)}" ${row.enabled ? "checked" : ""}>
+          <span class="tag">R${String(row.raceNo).padStart(2, "0")} ${esc(row.poolLabel)}</span>
+          <span class="classic-advice-main"><strong>${esc(row.selectionText)}</strong><small>${Number.isFinite(row.odds) ? `${row.odds.toFixed(1)}x` : "—"} · 校準 ${(row.pModel * 100).toFixed(1)}%${beTxt} · EV +${(row.ev * 100).toFixed(1)}%</small></span>
+          <strong class="advice-stake-amt">${row.enabled ? `HK$${row.stakeHkd}` : "$0"}</strong>
+        </label>`;
+      }).join("")}</div>`
+      : `<p class="panel-note">目前全日無達標 ~3x 正 EV 注項（嚴守風控：寧缺勿濫，建議觀望）。</p>`;
+    const watch = Array.isArray(plan.watchlist) ? plan.watchlist : [];
+    const ss = plan.settlementSummary;
+    const settledHtml = ss?.settledCount > 0
+      ? `<span class="tag">賽後實績 ${ss.wonCount}/${ss.settledCount} 中 · ${ss.netProfitHkd >= 0 ? "+" : ""}HK$${ss.netProfitHkd}（ROI ${ss.roiPct >= 0 ? "+" : ""}${ss.roiPct}%）</span>`
+      : "";
+    return `<section class="panel advice-studio classic-overview-advice" id="classic-overview-advice" aria-label="全日正式投注建議">
+      <div class="advice-studio-inner">
+        <div class="advice-head-row">
+          <div>
+            <h3>全日正式投注建議 · ${esc(calLabel)}</h3>
+            ${calSummary ? `<p class="panel-note">${esc(calSummary)}</p>` : ""}
+          </div>
+          <div class="classic-advice-actions">
+            <button type="button" class="primary-btn" data-action="copy-full-advice-slip">複製全日注單</button>
+            <button type="button" class="ghost-btn" data-action="reset-classic-advice">重設勾選</button>
+            <a class="ghost-btn" href="workbench.html?meeting=${encodeURIComponent(meetingDate)}">新版工作台 ↗</a>
+          </div>
+        </div>
+        <div class="classic-advice-controls">
+          <label class="advice-ctrl">總預算 HK$ <input type="number" id="classic-advice-budget" class="select" min="50" max="50000" step="50" value="${plan.budget}" style="width:96px"></label>
+          <div class="advice-tabs" role="group" aria-label="注碼分配模式">${modeDefs.map(([m, label]) => `<button type="button" class="advice-tab-btn ${plan.mode === m ? "active" : ""}" aria-pressed="${plan.mode === m}" data-action="classic-advice-mode" data-mode="${m}">${label}</button>`).join("")}</div>
+          <span class="tag">出擊 ${plan.betRaceCount} 場 / ${plan.activeCount} 注（投入 HK$${plan.totalStakedHkd} · 保留 HK$${plan.unspentReserveHkd}）</span>
+          ${settledHtml}
+        </div>
+        ${itemsHtml}
+        ${watch.length ? `<details class="advice-watch-details"><summary>觀察／避險候補（HK$0 · 共 ${watch.length} 組）</summary>
+          <ul>${watch.map((w) => `<li>R${String(w.raceNo).padStart(2, "0")} [${esc(w.poolLabel)}] ${esc(w.selectionText)} · ${esc(w.reasons.join(" · "))}</li>`).join("")}</ul></details>` : ""}
+      </div>
+    </section>`;
+  }
+
+  function computeRaceAdviceSummary(race) {
+    const plan = computeMeetingAdviceForClassic();
+    if (!plan) return null;
+    const here = row => Number(row.raceNo) === Number(race.no);
+    const summary = plan.raceSummaries.find(here);
+    if (!summary) return null;
+    const items = plan.items.filter(row => here(row));
+    return { plan, summary, items, watch: plan.watchlist.filter(here) };
   }
 
   function renderModelResearch(race) {
@@ -1371,11 +1457,17 @@
 
   function renderBettingAdvice(race) {
     const result = computeRaceAdviceSummary(race);
-    const link = `<a href="workbench.html?meeting=${encodeURIComponent(meetingDate)}">前往工作台調整預算與勾選</a>`;
+    const eng = window.GuayanBettingAdvice;
+    const cal = result?.plan?.calibration || eng?.CALIBRATION_V2 || { shortLabel: "cal-v2.1 穩健 ~3x" };
+    const calLabel = cal.shortLabel || "cal-v2.1 穩健 ~3x";
+    const calSummary = eng?.formatCalibrationSummaryText ? eng.formatCalibrationSummaryText(cal) : "";
+    const link = `<a href="workbench.html?meeting=${encodeURIComponent(meetingDate)}">新版工作台 ↗</a>`;
     const head = `<section class="panel advice-studio" id="advice-studio" aria-label="正式投注建議">
-      <div class="advice-studio-inner"><div class="advice-head-row"><h3>正式投注建議 · cal-v2</h3>${link}</div>`;
+      <div class="advice-studio-inner"><div class="advice-head-row"><div><h3>正式投注建議 · ${esc(calLabel)}</h3>${calSummary ? `<p class="panel-note">${esc(calSummary)}</p>` : ""}</div>${link}</div>`;
     if (!result) return `${head}<p class="blocked">本賽日資料不齊或尚未載入，不提供正式注碼。</p></div></section>`;
     const { plan, summary, items, watch } = result;
+    const activeItems = items.filter((r) => r.enabled && r.stakeHkd > 0);
+    const modeDefs = [["flat", "平注 1u"], ["tiered", "信心分級"], ["capped", "保守封頂"]];
     const heatStrip = `<nav class="meeting-heat-strip" aria-label="全日正式建議">${plan.raceSummaries.map(r => {
       const current = r.raceNo === race.no;
       const count = plan.items.filter(i => i.raceNo === r.raceNo && i.enabled && i.stakeHkd > 0).length;
@@ -1386,19 +1478,28 @@
     ).join("")}</div>`;
     const visible = row => state.adviceTab === "picks" || row.pool === state.adviceTab;
 
-    const cards = items.filter(visible).map(row => `<article class="advice-pick-card">
-      <div class="advice-pick-top"><strong>${esc(row.poolLabel)} ${esc(row.selectionText)}</strong>
-        <strong class="advice-stake-amt">HK$${row.stakeHkd}</strong></div>
-      <div class="advice-pick-metrics">校準機率 ${(row.pModel * 100).toFixed(1)}% · 賠率 ${row.odds.toFixed(1)} · EV +${(row.ev * 100).toFixed(1)}%</div>
-      <div class="advice-pick-foot">${esc(row.reasons.join(" · "))}
-        <button type="button" class="sig-action-btn" data-action="advice-to-ticket" data-item-id="${esc(row.id)}">帶入模擬注單</button></div>
-    </article>`).join("");
+    const cards = items.filter(visible).map(row => {
+      const beTxt = Number.isFinite(row.odds) && row.odds > 1 ? ` vs 打和 ${(100 / row.odds).toFixed(1)}%` : "";
+      return `<article class="advice-pick-card${row.enabled ? "" : " is-disabled"}">
+      <div class="advice-pick-top">
+        <label class="classic-advice-check"><input type="checkbox" data-classic-advice-toggle="${esc(row.id)}" ${row.enabled ? "checked" : ""}> <strong>${esc(row.poolLabel)} ${esc(row.selectionText)}</strong></label>
+        <strong class="advice-stake-amt">${row.enabled ? `HK$${row.stakeHkd}` : "$0"}</strong>
+      </div>
+      <div class="advice-pick-metrics">校準機率 ${(row.pModel * 100).toFixed(1)}%${beTxt} · 賠率 ${row.odds.toFixed(1)}x · 真實 EV +${(row.ev * 100).toFixed(1)}%</div>
+      <div class="advice-pick-foot">${esc(row.reasons.join(" · "))}${row.enabled && row.stakeHkd > 0 ? `
+        <button type="button" class="sig-action-btn" data-action="advice-to-ticket" data-item-id="${esc(row.id)}">帶入模擬注單</button>` : ""}</div>
+    </article>`;
+    }).join("");
     const pending = watch.filter(visible);
-    return `${head}<p>全日研究本金 HK$${plan.budget} · 已分配 HK$${plan.totalStakedHkd} · 保留 HK$${plan.unspentReserveHkd}</p>
-      ${heatStrip}<div class="advice-head-row"><strong>${items.length ? `本場已分配 ${items.length} 注` : esc(summary.skipReason || "本場未分配注碼")}</strong>
+    return `${head}<div class="classic-advice-controls">
+      <label class="advice-ctrl">研究本金 HK$ <input type="number" id="classic-advice-budget" class="select" min="50" max="50000" step="50" value="${plan.budget}" style="width:96px"></label>
+      <div class="advice-tabs" role="group" aria-label="注碼分配模式">${modeDefs.map(([m, label]) => `<button type="button" class="advice-tab-btn ${plan.mode === m ? "active" : ""}" aria-pressed="${plan.mode === m}" data-action="classic-advice-mode" data-mode="${m}">${label}</button>`).join("")}</div>
+      <span>全日研究本金 HK$${plan.budget} · 已分配 HK$${plan.totalStakedHkd} · 保留 HK$${plan.unspentReserveHkd}</span>
+    </div>
+      ${heatStrip}<div class="advice-head-row"><strong>${activeItems.length ? `本場已分配 ${activeItems.length} 注（小計 HK$${activeItems.reduce((s, r) => s + r.stakeHkd, 0)}）` : esc(summary.skipReason || "本場未分配注碼")}</strong>
       <button type="button" class="ghost-btn" data-action="copy-advice-summary">複製本場策略摘要</button></div>
       ${tabsHtml}<div class="advice-pick-list">${cards || "此篩選下沒有正式注項"}</div>
-      ${pending.length ? `<details class="advice-watch-details"><summary>觀察候補（HK$0）</summary>
+      ${pending.length ? `<details class="advice-watch-details"><summary>觀察／避險候補（HK$0 · ${pending.length} 組）</summary>
         <ul>${pending.map(w => `<li>${esc(w.poolLabel)} ${esc(w.selectionText)} · ${esc(w.reasons.join(" · "))}</li>`).join("")}</ul></details>` : ""}
       </div></section>`;
   }
@@ -1645,7 +1746,7 @@
           : useModelPrimary
           ? `主排名與機率採用純因果 ${esc(activeModel.modelVersion)}（cutoff ${esc(activeModel.trainingCutoff)}，不滲入當日賠率）；僅於賠率齊備時對照市場去水隱含機率。線性五維 ranking-v1 結構分保留於七維拆解作輔助參考。`
           : isCustom
-          ? `目前已套用自訂權重（ranking-v1-custom）作結構模擬；${esc(activeChampionShort())}／V7 模型機率與 cal-v2 正式建議不受權重滑桿影響。`
+          ? `目前已套用自訂權重（ranking-v1-custom）作結構模擬；${esc(activeChampionShort())}／V7 模型機率與 cal-v2.1 正式建議不受權重滑桿影響。`
           : `此賽日暫無已驗證 ${esc(activeChampionShort())}／V7 推理資產，回退顯示結構研究分 ${esc(analysis.modelVersion)}。分段時間、受阻紀錄及濕地表現經重跑回測後未達採用門檻，未納入正式模型。`}</div>
         <div class="explain"><strong>資料完整度不是預測準確度</strong><br>「高／中／低」僅反映馬簿結構欄位觀測覆蓋度；缺值不補零，至少兩個維度及 40% 權重才顯示結構分。</div>
 
@@ -1907,10 +2008,26 @@
     if (!validated) return getActiveModelView(race).status === "top3"
       ? `<div class="blocked">排位階段三駒研究模型，未提供獨贏／位置／連贏機率或派彩校準。</div>`
       : `<div class="blocked">本場未有連贏研究資料。</div>`;
+    const advicePlan = computeMeetingAdviceForClassic();
+    const pairStatusText = (pairKey) => {
+      if (!advicePlan) return "—";
+      const matchKey = (arr) => (arr || []).join("-") === pairKey;
+      const hitQin = advicePlan.items.some((it) => Number(it.raceNo) === Number(race.no) && it.pool === "QIN" && matchKey(it.horses));
+      const hitQpl = advicePlan.items.some((it) => Number(it.raceNo) === Number(race.no) && it.pool === "QPL" && matchKey(it.horses));
+      const cappedQin = advicePlan.watchlist.some((w) => Number(w.raceNo) === Number(race.no) && w.pool === "QIN" && w.oddsCapped && matchKey(w.horses));
+      const watchAny = advicePlan.watchlist.some((w) => Number(w.raceNo) === Number(race.no) && (w.pool === "QIN" || w.pool === "QPL") && matchKey(w.horses));
+      if (hitQin && hitQpl) return "✓ 連贏+位置Q出擊";
+      if (hitQin) return "✓ 連贏出擊 (≤6.5x)";
+      if (hitQpl && cappedQin) return "✓ 降維位置Q出擊 (Q>6.5x)";
+      if (hitQpl) return "✓ 位置Q出擊";
+      if (cappedQin) return "🎯 連贏>6.5x 觀察 ($0)";
+      if (watchAny) return "◎ 共振觀察 ($0)";
+      return "觀望";
+    };
     return `<section class="panel">
       <div class="panel-head"><h3>連贏聯合機率 · 獨立研究，不分配注碼</h3><span class="tag">${esc(calV2.modelVersion)}</span></div>
-      ${topQin.length ? `<div class="dim-cards-wrap"><div class="dim-cards-head"><strong>連贏（QIN）模型機率前 6 組合</strong><span class="tag">聯合機率 method=joint · 位置名額 ${esc(calV2.placeSlots)} 位</span></div><div class="table-wrap"><table><thead><tr><th>排名</th><th>連贏組合</th><th>聯合機率</th><th>公平賠率</th><th>目前賠率</th></tr></thead><tbody>
-        ${topQin.map((pair, idx) => `<tr><td>#${idx + 1}</td><td><strong>${esc(pair.horses[0])} ${esc(pair.names[0])} × ${esc(pair.horses[1])} ${esc(pair.names[1])}</strong></td><td>${(pair.probability * 100).toFixed(2)}%</td><td>${pair.fairOdds ? pair.fairOdds.toFixed(1) : "—"}</td><td>${raceQinOddsMap[pair.pairKey] ? raceQinOddsMap[pair.pairKey].toFixed(1) : "未提供"}</td></tr>`).join("")}
+      ${topQin.length ? `<div class="dim-cards-wrap"><div class="dim-cards-head"><strong>連贏（QIN）模型機率前 6 組合</strong><span class="tag">聯合機率 method=joint · 位置名額 ${esc(calV2.placeSlots)} 位</span></div><div class="table-wrap"><table><thead><tr><th>排名</th><th>連贏組合</th><th>聯合機率</th><th>公平賠率</th><th>目前賠率</th><th>cal-v2.1 狀態</th></tr></thead><tbody>
+        ${topQin.map((pair, idx) => `<tr><td>#${idx + 1}</td><td><strong>${esc(pair.horses[0])} ${esc(pair.names[0])} × ${esc(pair.horses[1])} ${esc(pair.names[1])}</strong></td><td>${(pair.probability * 100).toFixed(2)}%</td><td>${pair.fairOdds ? pair.fairOdds.toFixed(1) : "—"}</td><td>${raceQinOddsMap[pair.pairKey] ? raceQinOddsMap[pair.pairKey].toFixed(1) : "未提供"}</td><td>${esc(pairStatusText(pair.pairKey))}</td></tr>`).join("")}
       </tbody></table></div></div>` : ""}
     </section>`;
   }
@@ -2495,6 +2612,14 @@
       <div class="notice">${esc(simNotice)}</div>
       <div class="table-wrap"><table><thead><tr><th>行</th><th>選項${def.orderWithinLeg === "ordered" ? "（名次有序）" : "（無序）"}</th><th>金額</th><th>識別碼（SHA-256）</th></tr></thead><tbody>${plan.lines.slice(0, 100).map((line, i) => `<tr><td>${i + 1}</td><td>${line.selection.legs.map((leg) => `R${leg.raceNo}: ${leg.slots.map((slot) => slot.horseNo).join(def.orderWithinLeg === "ordered" ? " → " : " + ")}`).join(" / ")}</td><td>${money(line.stakeCents)}</td><td><code title="${esc(line.selectionKey)}">${esc(line.selectionKey.slice(0, 19))}…</code></td></tr>`).join("")}</tbody></table></div>
       <p class="footnote panel-padding">${plan.lines.length > 100 ? "畫面只顯示首 100 行；總數及總額涵蓋全部選項。" : "每行有獨立選項識別碼，可供未來正式派彩回查。"} 不包含官方最小投注單位或跨場開售安排的認證。</p></section>` : "";
+    const meetingAdvice = computeMeetingAdviceForClassic();
+    const adviceQuickItems = (meetingAdvice?.items || []).filter((it) => it.enabled && it.stakeHkd > 0);
+    const adviceQuickHtml = `<div class="explain classic-ticket-advice">
+      <strong>今日 cal-v2.1 穩健 ~3x 正式建議快捷帶入</strong>
+      ${adviceQuickItems.length
+        ? `<div class="classic-ticket-advice-list">${adviceQuickItems.map((it) => `<div class="classic-ticket-advice-row"><span>R${String(it.raceNo).padStart(2, "0")} [${esc(it.poolLabel)}] ${esc(it.selectionText)} @${it.odds.toFixed(1)}x（HK$${it.stakeHkd}）</span><button type="button" class="sig-action-btn" data-action="advice-to-ticket" data-item-id="${esc(it.id)}">帶入</button></div>`).join("")}</div>`
+        : `<p class="panel-note" style="margin:6px 0 0">今日目前無達標 ~3x 正式注項；仍可於左側手動試算任意彩池組合。</p>`}
+    </div>`;
     return `${heading("PAPER TICKETS", "只在本機，試算組合", "只生成研究草稿；不登入、不提交真實投注。")}
       <div class="ticket-layout"><section class="panel"><div class="analysis-body"><form id="ticket-form">
       <label class="form-field">彩池<select class="select" id="ticket-pool" name="pool">${ticket.registry.map((p) => `<option value="${p.canonicalCode}" ${p.canonicalCode === state.pool ? "selected" : ""} ${p.supportStatus !== "supported" ? "disabled" : ""}>${poolNames[p.canonicalCode]} ${p.canonicalCode}${p.supportStatus !== "supported" ? " · 需人工確認" : ""}</option>`).join("")}</select></label>
@@ -2507,7 +2632,7 @@
       <div class="form-columns"><label class="form-field">每單位研究注額（HK$）<input name="stake" class="select" type="number" value="${draftValue("stake", "10")}" min=".01" max="1000000" step=".01" required></label><label class="form-field">每行單位數<input name="units" class="select" type="number" value="${draftValue("units", "1")}" min="1" max="1000" step="1" required></label><label class="form-field">預算硬上限（HK$）<input name="budget" class="select" type="number" value="${draftValue("budget", "1000")}" min=".01" max="1000000" step=".01" required></label></div>
       <button class="primary-btn" type="submit" ${state.ticketBusy ? "disabled" : ""}>${state.ticketBusy ? "正在計算…" : "試算組合與總額"}</button><p id="ticket-error" class="form-error" role="alert">${esc(state.ticketError || "")}</p>
       </form><div class="blocked">跨場次腿序由你指定，只作數學試算，不宣稱是馬會正式開售安排。系統最多展開 10,000 行，超出預算或重複馬號即拒絕。</div></div></section>
-      <aside><div class="explain"><strong>四連環與四重彩有甚麼分別？</strong><br>四匹指定馬：四連環 FF 只有 1 個無序組合；四重彩 QTT 有 24 個有序排列。總額也會跟隨選項數量改變。</div><div class="explain">工作台會按同場研究分數分配 HK$100 參考注額；此處仍按你輸入的彩池預算試算。</div></aside></div>${preview}`;
+      <aside>${adviceQuickHtml}<div class="explain"><strong>四連環與四重彩有甚麼分別？</strong><br>四匹指定馬：四連環 FF 只有 1 個無序組合；四重彩 QTT 有 24 個有序排列。總額也會跟隨選項數量改變。</div></aside></div>${preview}`;
   }
   function postraceStatusLabel(status) {
     return ({
@@ -2810,6 +2935,25 @@
   }
   root.addEventListener("change", (event) => {
     const race = currentRace(), target = event.target;
+    if (target.id === "classic-advice-budget") {
+      const val = Math.min(50000, Math.max(50, Math.floor(Number(target.value) || 500)));
+      saveClassicAdvicePrefs({ totalBudget: val });
+      if (race) refreshAdviceCard(race);
+      else render();
+      notify(`已同步更新全日預算為 HK$${val}。`);
+      return;
+    }
+    if (target.matches?.("[data-classic-advice-toggle]")) {
+      const id = target.getAttribute("data-classic-advice-toggle");
+      const cur = classicAdvicePrefs();
+      const nextDisabled = { ...cur.disabledIds };
+      if (target.checked) delete nextDisabled[id];
+      else nextDisabled[id] = true;
+      saveClassicAdvicePrefs({ disabledIds: nextDisabled });
+      if (race) refreshAdviceCard(race);
+      else render();
+      return;
+    }
     if (target.id === "ticket-pool") {
       state.pool = target.value; state.plan = null; state.ticketError = "";
       state.ticketRevision++; state.ticketBusy = false; state.ticketValues = {}; render();
@@ -3165,11 +3309,40 @@
       if (next) goto(racePath(next));
       return;
     }
+    if (action === "classic-advice-mode") {
+      const mode = target.dataset.mode;
+      if (["flat", "tiered", "capped"].includes(mode)) {
+        saveClassicAdvicePrefs({ mode });
+        if (race) refreshAdviceCard(race);
+        else render();
+      }
+      return;
+    }
+    if (action === "reset-classic-advice") {
+      saveClassicAdvicePrefs({ disabledIds: {} });
+      if (race) refreshAdviceCard(race);
+      else render();
+      notify("已重設全部建議勾選。");
+      return;
+    }
+    if (action === "copy-full-advice-slip") {
+      const plan = computeMeetingAdviceForClassic();
+      const eng = window.GuayanBettingAdvice;
+      if (!plan || !eng?.formatAdviceSlipText) return notify("正式建議暫不可用。");
+      const text = eng.formatAdviceSlipText(plan);
+      state.lastCopiedSummary = text;
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        Promise.resolve(navigator.clipboard.writeText(text)).catch(() => {});
+      }
+      notify("已複製全日 cal-v2.1 穩健 ~3x 模擬注單。");
+      return;
+    }
     if (action === "copy-advice-summary" && race) {
       const result = computeRaceAdviceSummary(race);
       if (!result) return notify("正式建議暫不可用。");
-      const lines = result.items.map(i => `[${i.poolLabel}] ${i.selectionText} HK$${i.stakeHkd}`);
-      const text = `${meetingDate} R${race.no} cal-v2｜${lines.join(" · ") || result.summary.skipReason || "本場未分配注碼"}`;
+      const active = result.items.filter((i) => i.enabled && i.stakeHkd > 0);
+      const lines = active.map(i => `[${i.poolLabel}] ${i.selectionText} HK$${i.stakeHkd}`);
+      const text = `${meetingDate} R${race.no} cal-v2.1｜${lines.join(" · ") || result.summary.skipReason || "本場未分配注碼"}`;
       state.lastCopiedSummary = text;
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
         Promise.resolve(navigator.clipboard.writeText(text)).catch(() => {});
@@ -3182,9 +3355,9 @@
       refreshAdviceCard(race);
       return;
     }
-    if (action === "advice-to-ticket" && race) {
-      const result = computeRaceAdviceSummary(race);
-      const item = result?.items.find(i => i.id === target.dataset.itemId);
+    if (action === "advice-to-ticket") {
+      const plan = computeMeetingAdviceForClassic();
+      const item = plan?.items?.find(i => i.id === target.dataset.itemId && i.enabled && i.stakeHkd > 0);
       if (!item) return notify("此項已不在正式建議內。");
       const { pool, raceNo, stakeHkd: stake } = item;
       const horses = item.horses.join(",");
@@ -3194,14 +3367,14 @@
         "race-0": String(raceNo),
         "horses-0": horses,
         "bankers-0": "",
-        stake: String(stake),
+        stake: String(Math.max(10, stake || 10)),
         units: "1",
-        budget: String(result.plan.budget),
+        budget: String(plan.budget),
       };
       state.plan = null;
       state.ticketError = "";
       goto("/research/tickets");
-      notify(`已將第 ${raceNo} 場 ${item.selectionText} ${pool}（HK$${stake}）帶入模擬注單試算。`);
+      notify(`已將第 ${raceNo} 場 ${item.selectionText} ${pool}（HK$${Math.max(10, stake || 10)}）帶入模擬注單試算。`);
       return;
     }
     if (action === "toggle-race-info") {
@@ -3371,8 +3544,10 @@
   }
   window.addEventListener("hashchange", render);
   function refreshSavedAdvice() {
+    if (!adviceReady) return;
     const race = currentRace();
-    if (adviceReady && race) refreshAdviceCard(race);
+    if (race) refreshAdviceCard(race);
+    else render();
   }
   window.addEventListener("storage", event => {
     if (event.key === advicePrefsKey || event.key === null) refreshSavedAdvice();

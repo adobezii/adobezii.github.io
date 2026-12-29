@@ -301,6 +301,7 @@
       const qplOdds = qplMkt.get(pKey)?.odds ?? flowQpl[pKey] ?? flowQpl[`${b}-${a}`] ?? null;
       const betQin = Boolean(advicePlan?.items?.some((x) => Number(x.raceNo) === Number(raceNo) && x.pool === "QIN" && x.horses.join("-") === pKey));
       const betQpl = Boolean(advicePlan?.items?.some((x) => Number(x.raceNo) === Number(raceNo) && x.pool === "QPL" && x.horses.join("-") === pKey));
+      const cappedQin = Boolean(advicePlan?.watchlist?.some((x) => Number(x.raceNo) === Number(raceNo) && x.pool === "QIN" && x.oddsCapped && x.horses.join("-") === pKey));
       const watchAny = Boolean(advicePlan?.watchlist?.some((x) => Number(x.raceNo) === Number(raceNo) && (x.pool === "QIN" || x.pool === "QPL") && x.horses.join("-") === pKey));
       const score = pQin * (resonant ? 1.25 : 1.0) + (betQin || betQpl ? 1.0 : 0);
       const comb = `${a},${b}`;
@@ -316,6 +317,7 @@
         qplOdds,
         betQin,
         betQpl,
+        cappedQin,
         watchAny,
         hitQin: winQinDiv,
         hitQpl: winQplDiv,
@@ -680,6 +682,7 @@
           const pct = plan.maxRaceBudget > 0 ? Math.min(100, Math.round((raceStake / plan.maxRaceBudget) * 100)) : 0;
           const rows = list.map((it) => {
             const oddsTxt = finite(it.odds) ? `${it.odds.toFixed(1)}x` : (it.pendingOddsVerify ? "待開盤" : "—");
+            const beTxt = finite(it.odds) && it.odds > 1 ? `校準 ${(it.pModel * 100).toFixed(1)}% / 打和 ${(100 / it.odds).toFixed(1)}%` : "";
             const edgeTxt = finite(it.ev)
               ? `EV +${(it.ev * 100).toFixed(1)}%`
               : (it.resonant ? "★共振" : "—");
@@ -691,7 +694,7 @@
               <span class="wb-advice-pool is-${it.pool.toLowerCase()}">${esc(it.poolLabel)}</span>
               <span class="wb-advice-item-main">
                 <strong>${esc(it.selectionText)}</strong> ${flowChip} ${prepBadgeHtml(it)}
-                <small>${esc(oddsTxt)} · ${esc(edgeTxt)}</small>
+                <small>${esc(oddsTxt)}${beTxt ? ` · ${esc(beTxt)}` : ""} · ${esc(edgeTxt)}</small>
               </span>
               <span class="wb-advice-item-right">
                 <b>${it.enabled ? `$${it.stakeHkd}` : "$0"}</b>
@@ -728,7 +731,7 @@
           <td data-label="場"><strong>R${String(it.raceNo).padStart(2, "0")}</strong></td>
           <td data-label="彩池"><span class="wb-advice-pool is-${it.pool.toLowerCase()}">${esc(it.poolLabel)}</span></td>
           <td data-label="組合"><strong>${esc(it.selectionText)}</strong> ${flowChip} ${prepBadgeHtml(it)}<div class="wb-advice-reasons">${esc(it.reasons.join(" · "))}</div></td>
-          <td data-label="模型率" class="wb-num">${(it.pModel * 100).toFixed(1)}%</td>
+          <td data-label="模型率" class="wb-num">${(it.pModel * 100).toFixed(1)}%${finite(it.odds) && it.odds > 1 ? `<br><small>打和 ${(100 / it.odds).toFixed(1)}%</small>` : ""}</td>
           <td data-label="賠率" class="wb-num">${esc(oddsTxt)}</td>
           <td data-label="優勢" class="wb-num"><strong>${esc(edgeTxt)}</strong></td>
           <td data-label="注額" class="wb-num"><strong>${it.enabled ? `$${it.stakeHkd}` : "$0"}</strong>${it.enabled && it.kellyCapped ? '<small class="wb-kelly-tag">Kelly封頂</small>' : ""}${it.enabled && it.raceCapped ? '<small class="wb-cap-note">限20%</small>' : ""}</td>
@@ -745,22 +748,31 @@
       </div>`;
     }
 
-    const cal = plan.calibration || window.GuayanBettingAdvice?.CALIBRATION_V2 || window.GuayanBettingAdvice?.CALIBRATION_V1 || { winModelShrinkAlpha: 0.4, minEv: 0.05, harvillePlaceGamma: 0.95, winMaxOdds: 10 };
+    const eng = window.GuayanBettingAdvice;
+    const cal = plan.calibration || eng?.CALIBRATION_V2 || eng?.CALIBRATION_V1 || { shortLabel: "cal-v2.1 穩健 ~3x", winModelShrinkAlpha: 0.4, minEv: 0.02, harvillePlaceGamma: 0.95, winMinOdds: 1.8, winMaxOdds: 5, plaMinOdds: 1.5, plaMaxOdds: 3.8, qplMaxOdds: 6.5, qinMaxOdds: 6.5 };
+    const calLabel = cal.shortLabel || "cal-v2.1 穩健 ~3x";
+    const calSummary = eng?.formatCalibrationSummaryText
+      ? eng.formatCalibrationSummaryText(cal)
+      : `四池收縮 α=${cal.winModelShrinkAlpha.toFixed(2)} · 獨贏 ${cal.winMinOdds ?? 1.8}–${cal.winMaxOdds ?? 5}x · 位置 ${cal.plaMinOdds ?? 1.5}–${cal.plaMaxOdds ?? 3.8}x · 位置Q/連贏 ≤${cal.qplMaxOdds ?? 6.5}x · 真實 EV ≥ +${Math.round(cal.minEv * 100)}%`;
     const watchList = Array.isArray(plan.watchlist) ? plan.watchlist : [];
     const driftCount = watchList.filter((w) => w.driftGuarded).length;
-    const pendingCount = watchList.length - driftCount;
+    const cappedCount = watchList.filter((w) => w.oddsCapped).length;
+    const pendingCount = watchList.length - driftCount - cappedCount;
     const watchParts = [];
+    if (cappedCount) watchParts.push(`${cappedCount} 組 >${cal.qinMaxOdds ?? 6.5}x 不追高`);
     if (driftCount) watchParts.push(`${driftCount} 筆急冷避險`);
     if (pendingCount) watchParts.push(`${pendingCount} 組待開盤共振`);
     const watchHtml = watchList.length ? `
       <details class="wb-advice-watchlist">
         <summary>觀察／避險候補（$0 預算 · 共 ${watchList.length} 筆${watchParts.length ? `：${watchParts.join("、")}` : ""}）</summary>
         <div class="wb-advice-wl-grid">${watchList.map((w) => {
-          const note = w.driftGuarded
-            ? `❄ 急冷避險 · ${finite(w.odds) ? `${w.odds.toFixed(1)}x` : "—"} · ${finite(w.ev) ? `EV +${(w.ev * 100).toFixed(1)}%` : "不逆市"}`
-            : `${(w.pModel * 100).toFixed(1)}% · 待開盤核驗 EV`;
+          const note = w.oddsCapped
+            ? `🎯 >${cal.qinMaxOdds ?? 6.5}x 不追高 · ${finite(w.odds) ? `${w.odds.toFixed(1)}x` : "—"} · ${finite(w.ev) ? `EV +${(w.ev * 100).toFixed(1)}%` : "改看位置Q"}`
+            : (w.driftGuarded
+              ? `❄ 急冷避險 · ${finite(w.odds) ? `${w.odds.toFixed(1)}x` : "—"} · ${finite(w.ev) ? `EV +${(w.ev * 100).toFixed(1)}%` : "不逆市"}`
+              : `${(w.pModel * 100).toFixed(1)}% · 待開盤核驗 EV`);
           return `
-          <div class="wb-advice-wl-item${w.driftGuarded ? " is-drift" : ""}">
+          <div class="wb-advice-wl-item${w.driftGuarded ? " is-drift" : ""}${w.oddsCapped ? " is-capped" : ""}">
             <strong>R${String(w.raceNo).padStart(2, "0")}</strong>
             <span class="wb-advice-pool is-${w.pool.toLowerCase()}">${esc(w.poolLabel)}</span>
             <span>${esc(w.selectionText)}</span>
@@ -774,8 +786,8 @@
       <section class="wb-advice-panel" aria-label="全日投注建議總表">
         <div class="wb-advice-head">
           <div>
-            <strong>全日投注建議（cal-v2 四池收縮＋分數 Kelly 風控）</strong>
-            <p class="wb-advice-sub">統一校準口徑：四池收縮 α=${cal.winModelShrinkAlpha.toFixed(2)}（含連贏 Harville）· 獨贏上限 ${cal.winMaxOdds ?? 10}x · 真實 EV ≥ +${Math.round(cal.minEv * 100)}%（0 負 EV 滲漏）· Harville QPL γ=${cal.harvillePlaceGamma.toFixed(2)} · 單注 0.25×Kelly 封頂，急冷馬轉 $0 候補，未用預算留存保留現金。</p>
+            <strong>全日投注建議（${esc(calLabel)}＋分數 Kelly 風控）</strong>
+            <p class="wb-advice-sub">統一校準口徑：${esc(calSummary)} · 單注 0.25×Kelly 封頂、單場 ≤20%，未用預算留存保留現金。</p>
           </div>
           <div class="wb-advice-actions">
             <button type="button" class="wb-chip${viewMode === "grouped" ? " is-active" : ""}" data-wb-action="advice-view" data-view="grouped">按場次精簡</button>
@@ -858,8 +870,9 @@
     const exclude = new Set(focus.map((item) => `${item.raceNo}-${item.horseNo}`));
     const observations = computeObservationRunners({ exclude });
     const summaries = isCurrentFocusPlan(plan) ? plan.raceSummaries : [];
+    const calShort = plan?.calibration?.shortLabel || window.GuayanBettingAdvice?.CALIBRATION_V2?.shortLabel || "cal-v2.1 穩健 ~3x";
     let status = "待賠率";
-    if (focus.length) status = "cal-v2 達標馬 · 最多顯示 5 匹";
+    if (focus.length) status = `${calShort} 達標馬 · 最多顯示 5 匹`;
     else if (summaries?.some(r => r.hasMarketQuotes)) status = "暫無達標馬";
     else if (window.GuayanBettingAdvice?.hasUnmodelledQuotes?.(state, summaries)) status = "校準資料不足";
     return renderFocusGroup("今日焦點訊號", status, focus, true)
@@ -1897,15 +1910,19 @@
     const v10DivProb = v10DivEntry ? v10For(race.no, v10Top1) : null;
     const post = postraceForRace(race.no);
     const qinPairs = computeQuinellaSynergy(race.no, { topK: 3, advicePlan });
+    const qinCalShort = advicePlan?.calibration?.shortLabel || window.GuayanBettingAdvice?.CALIBRATION_V2?.shortLabel || "cal-v2.1 穩健 ~3x";
+    const qinMaxCap = advicePlan?.calibration?.qinMaxOdds ?? 6.5;
     const qinBoxHtml = qinPairs.length ? `
       <div class="wb-qin-synergy">
-        <strong>連贏／位置Q 共振焦點（cal-v2 收縮 · ${state.v10Shadow ? v10Label() : "V9"} × V9.9.1）</strong>
+        <strong>連贏／位置Q 共振焦點（${esc(qinCalShort)} 收縮 · ${state.v10Shadow ? v10Label() : "V9"} × V9.9.1）</strong>
         <div class="wb-qin-list">${qinPairs.map((q) => {
           const hitTag = q.hitQin ? ` · ✓連贏 $${(q.hitQin * 10).toFixed(0)}` : (q.hitQpl ? ` · ✓位置Q $${(q.hitQpl * 10).toFixed(0)}` : "");
           let syncTag = "";
           if (q.betQin && q.betQpl) syncTag = " · ✓連贏+位置Q";
           else if (q.betQin) syncTag = " · ✓連贏出擊";
+          else if (q.betQpl && q.cappedQin) syncTag = ` · ✓位置Q出擊 (Q>${qinMaxCap}x不追高)`;
           else if (q.betQpl) syncTag = " · ✓位置Q出擊";
+          else if (q.cappedQin) syncTag = ` · 🎯Q>${qinMaxCap}x不追高`;
           else if (q.watchAny) syncTag = " · ◎候補";
           const oddsParts = [];
           if (finite(q.qinOdds)) oddsParts.push(`Q ${q.qinOdds.toFixed(1)}倍`);
@@ -2009,14 +2026,20 @@
     const reserveHkd = advicePlan.unspentReserveHkd ?? Math.max(0, (advicePlan.budget || 0) - (advicePlan.totalStakedHkd || 0));
     const hasSettled = Boolean(advicePlan.settlementSummary?.settledCount > 0);
 
+    const cal = advicePlan.calibration || window.GuayanBettingAdvice?.CALIBRATION_V2 || { shortLabel: "cal-v2.1 穩健 ~3x", qinMaxOdds: 6.5 };
+    const calShort = cal.shortLabel || "cal-v2.1 穩健 ~3x";
+
     if (!rItems.length) {
       const watchChips = rWatch.length ? `<div class="wb-race-advice-watch">${rWatch.map((w) => {
-        const tag = w.driftGuarded ? `❄急冷避險 ${finite(w.odds) ? `${w.odds.toFixed(1)}x` : ""}` : `◎共振待開盤 ${(w.pModel * 100).toFixed(1)}%`;
-        return `<span class="wb-advice-status ${w.driftGuarded ? "is-drift" : "is-skip"}">[${esc(w.poolLabel)}] ${esc(w.selectionText)} · ${esc(tag)}</span>`;
+        const tag = w.oddsCapped
+          ? `🎯 >${cal.qinMaxOdds ?? 6.5}x 不追高 ${finite(w.odds) ? `${w.odds.toFixed(1)}x` : ""}`
+          : (w.driftGuarded ? `❄急冷避險 ${finite(w.odds) ? `${w.odds.toFixed(1)}x` : ""}` : `◎共振待開盤 ${(w.pModel * 100).toFixed(1)}%`);
+        const cls = w.oddsCapped ? "is-capped" : (w.driftGuarded ? "is-drift" : "is-skip");
+        return `<span class="wb-advice-status ${cls}">[${esc(w.poolLabel)}] ${esc(w.selectionText)} · ${esc(tag)}</span>`;
       }).join("")}</div>` : "";
-      return `<section class="wb-race-advice-card is-skip" aria-label="本場 cal-v2 投注建議">
+      return `<section class="wb-race-advice-card is-skip" aria-label="本場 ${esc(calShort)} 投注建議">
         <div class="wb-race-advice-head">
-          <strong>本場 cal-v2 建議：觀望／棄場</strong>
+          <strong>本場 ${esc(calShort)} 建議：觀望／棄場</strong>
           <span>全日投入 HK$${advicePlan.totalStakedHkd} · 保留現金 HK$${reserveHkd}</span>
         </div>
         <p class="wb-race-advice-reason">${esc(rSum?.skipReason || "無達標正 EV 馬，嚴守風控不強行下單。")}</p>
@@ -2035,12 +2058,13 @@
         : st.status === "refund" ? '<span class="wb-advice-st is-pending">退賽退款</span>'
         : '<span class="wb-advice-st is-pending">待賽</span>'
       );
+      const beTxt = finite(it.odds) && it.odds > 1 ? ` · 打和 ${(100 / it.odds).toFixed(1)}%` : "";
       return `<label class="wb-advice-item${it.enabled ? "" : " is-disabled"}">
         <input type="checkbox" data-wb-advice-toggle="${esc(it.id)}" ${it.enabled ? "checked" : ""}>
         <span class="wb-advice-pool is-${it.pool.toLowerCase()}">${esc(it.poolLabel)}</span>
         <span class="wb-advice-item-main">
           <strong>${esc(it.selectionText)}</strong>
-          <small>${finite(it.odds) ? `${it.odds.toFixed(1)}x` : "—"} · ${finite(it.ev) ? `真實 EV +${(it.ev * 100).toFixed(1)}%` : "—"} · 校準 ${(it.pModel * 100).toFixed(1)}%</small>
+          <small>${finite(it.odds) ? `${it.odds.toFixed(1)}x` : "—"} · 校準 ${(it.pModel * 100).toFixed(1)}%${beTxt} · ${finite(it.ev) ? `真實 EV +${(it.ev * 100).toFixed(1)}%` : "—"}</small>
         </span>
         <span class="wb-advice-item-right">
           <b>${it.enabled ? `$${it.stakeHkd}` : "$0"}</b>
@@ -2050,11 +2074,11 @@
       </label>`;
     }).join("");
 
-    return `<section class="wb-race-advice-card is-bet" aria-label="本場 cal-v2 投注建議">
+    return `<section class="wb-race-advice-card is-bet" aria-label="本場 ${esc(calShort)} 投注建議">
       <div class="wb-race-advice-head">
         <label class="wb-advice-rg-toggle">
           <input type="checkbox" data-wb-advice-race-toggle="${rno}" ${allEnabled ? "checked" : ""}>
-          <strong>本場 cal-v2 出擊建議（小計 HK$${raceStake}）</strong>
+          <strong>本場 ${esc(calShort)} 出擊建議（小計 HK$${raceStake}）</strong>
         </label>
         <span>全日投入 HK$${advicePlan.totalStakedHkd} · 保留現金 HK$${reserveHkd}</span>
       </div>
@@ -2073,9 +2097,11 @@
       }
     }
     const isDrift = (advicePlan.watchlist || []).some((w) => Number(w.raceNo) === rno && w.driftGuarded && (w.horses || []).includes(hno));
+    const isCapped = (advicePlan.watchlist || []).some((w) => Number(w.raceNo) === rno && w.oddsCapped && (w.horses || []).includes(hno));
     const chips = [];
     if (pools.length) chips.push(`<span class="wb-advice-status is-bet">✓出擊·${esc(pools.join("/"))}</span>`);
     if (isDrift) chips.push('<span class="wb-advice-status is-drift">❄急冷避險</span>');
+    if (isCapped && !pools.length) chips.push(`<span class="wb-advice-status is-capped">🎯>${advicePlan.calibration?.qinMaxOdds ?? 6.5}x不追高</span>`);
     return chips.length ? `<span class="wb-runner-advice-badges">${chips.join("")}</span>` : "";
   }
 
@@ -2339,7 +2365,11 @@
     const weatherText = weatherSummaryText();
     const advicePlan = computeBettingAdvice();
     const eng = window.GuayanBettingAdvice;
-    const cal = advicePlan?.calibration || eng?.CALIBRATION_V2 || { winModelShrinkAlpha: 0.4, winMaxOdds: 10, minEv: 0.05 };
+    const cal = advicePlan?.calibration || eng?.CALIBRATION_V2 || { shortLabel: "cal-v2.1 穩健 ~3x", winModelShrinkAlpha: 0.4, winMinOdds: 1.8, winMaxOdds: 5, minEv: 0.02 };
+    const calShort = cal.shortLabel || "cal-v2.1 穩健 ~3x";
+    const calSummary = eng?.formatCalibrationSummaryText
+      ? eng.formatCalibrationSummaryText(cal)
+      : `四池收縮 α=${cal.winModelShrinkAlpha.toFixed(2)} · 獨贏 ${cal.winMinOdds ?? 1.8}–${cal.winMaxOdds ?? 5}x · 真實 EV ≥ +${Math.round(cal.minEv * 100)}%`;
     const boardInput = {
       meeting: state.meeting,
       v9: state.v9,
@@ -2381,6 +2411,7 @@
             const pRawTxt = finite(row.pRaw) ? formatPercent(row.pRaw) : "—";
             const pCalTxt = finite(row.pCal) ? formatPercent(row.pCal) : "—";
             const oddsTxt = hasOdds ? `${row.odds.toFixed(1)}倍` : '暫無報價';
+            const beTxt = hasOdds && finite(row.breakEvenProb) ? ` · 打和 ${formatPercent(row.breakEvenProb)}` : "";
             const evTxt = hasOdds && finite(row.winEv) ? `獨贏 EV ${row.winEv >= 0 ? '+' : ''}${(row.winEv * 100).toFixed(1)}%` : '—';
             const evClass = hasOdds && row.status === 'bet' && row.winEv > 0 ? 'wb-edge-pos' : '';
             const stCls = statusClassMap[row.status] || "is-skip";
@@ -2390,7 +2421,7 @@
               : (row.flowSignal === "drift" && row.status !== "drift_guarded" ? ` <b class="wb-drift-tag">${esc(row.flowBadge || "走冷")}</b>` : "");
             return `<button class="wb-market-row" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${row.horseNo}">
               <span><strong>${row.horseNo} 號 ${esc(row.name)}</strong> <span class="wb-advice-status ${stCls}">${esc(row.statusLabel)}</span>${srcTag ? ` <span class="wb-src-mode">${esc(srcTag)}</span>` : ""}${flowTag}</span>
-              <span>${hasOdds ? `原 ${esc(pRawTxt)} → 校準 ${esc(pCalTxt)} · ${esc(oddsTxt)} · <b class="${evClass}">${esc(evTxt)}</b>` : `原 ${esc(pRawTxt)} · ${esc(oddsTxt)}`}</span>
+              <span>${hasOdds ? `原 ${esc(pRawTxt)} → 校準 ${esc(pCalTxt)}${esc(beTxt)} · ${esc(oddsTxt)} · <b class="${evClass}">${esc(evTxt)}</b>` : `原 ${esc(pRawTxt)} · ${esc(oddsTxt)}`}</span>
               ${hasOdds ? `<small>${esc(marketTimeLabel(row))}</small>` : ''}
               ${hasOdds && finite(row.ev) && row.ev !== row.winEv ? `<small>建議最高 EV ${esc(formatPercent(row.ev))}</small>` : ''}
             </button>`;
@@ -2402,8 +2433,8 @@
       <section class="wb-page-head">
         <div>
           <p class="wb-eyebrow">${esc(venueName(meeting))}${weatherText ? ` · ${esc(weatherText)}` : ""}</p>
-          <h1>${esc(shortDate(state.date))} · 賠率與 cal-v2 值博速覽</h1>
-          <p class="wb-page-summary">對齊統一引擎（四池收縮 α=${cal.winModelShrinkAlpha.toFixed(2)} · 獨贏上限 ${cal.winMaxOdds ?? 10}x · 真實 EV ≥ +${Math.round(cal.minEv * 100)}%）；優先列示達標出擊與急冷避險馬。</p>
+          <h1>${esc(shortDate(state.date))} · 賠率與 ${esc(calShort)} 值博速覽</h1>
+          <p class="wb-page-summary">對齊統一引擎（${esc(calSummary)}）；優先列示達標出擊、急冷避險與超上限攔截馬。</p>
         </div>
         <div class="wb-head-actions">
           <button class="wb-button" type="button" data-wb-action="home">← 返回全日速覽</button>
@@ -2748,6 +2779,42 @@
     const no = runnerNumber(entry);
     const enrichment = enrichmentFor(race.no, no);
     const info = modelForRunner(race, entry);
+    const advicePlan = computeBettingAdvice();
+    const eng = window.GuayanBettingAdvice;
+    const runnerAdvice = (eng?.deriveRunnerAdviceStatus && advicePlan)
+      ? eng.deriveRunnerAdviceStatus({
+        meeting: state.meeting,
+        v9: state.v9,
+        v10Shadow: state.v10Shadow,
+        context: state.context,
+        liveAdjust: state.liveAdjust,
+        oddsFlow: state.oddsFlow,
+      }, advicePlan, race.no, no)
+      : null;
+    const runnerAdviceHtml = (() => {
+      if (!runnerAdvice) return "";
+      const calShort = runnerAdvice.calibration?.shortLabel || "cal-v2.1 穩健 ~3x";
+      if (runnerAdvice.items.length) {
+        const lines = runnerAdvice.items.map((it) => {
+          const be = finite(it.odds) && it.odds > 1 ? ` · 打和 ${(100 / it.odds).toFixed(1)}%` : "";
+          return `[${it.poolLabel}] ${it.selectionText} ${finite(it.odds) ? `@${it.odds.toFixed(1)}x` : ""}（校準 ${(it.pModel * 100).toFixed(1)}%${be} · EV +${(it.ev * 100).toFixed(1)}% → ${it.enabled ? `HK$${it.stakeHkd}` : "$0 已停用"}）`;
+        }).join(" ｜ ");
+        return `<div class="wb-runner-advice-strip is-bet" role="region" aria-label="單駒投注建議"><strong>✓ ${esc(calShort)} 正式出擊（HK$${runnerAdvice.totalStakeHkd}）</strong><span>${esc(lines)}</span></div>`;
+      }
+      if (runnerAdvice.driftGuarded) {
+        return `<div class="wb-runner-advice-strip is-drift" role="region" aria-label="單駒投注建議"><strong>❄ ${esc(calShort)} 急冷避險（$0 觀察）</strong><span>臨場資金外流走冷，不逆市對撞。</span></div>`;
+      }
+      if (runnerAdvice.oddsCapped) {
+        const capTxt = runnerAdvice.watch.find((w) => w.oddsCapped)?.reasons?.[1] || `賠率超出穩健 ~3x 上限（>${runnerAdvice.calibration?.winMaxOdds ?? 5}x 不追高）`;
+        return `<div class="wb-runner-advice-strip is-capped" role="region" aria-label="單駒投注建議"><strong>🎯 ${esc(calShort)} 不追高攔截（$0）</strong><span>${esc(capTxt)}</span></div>`;
+      }
+      if (finite(runnerAdvice.odds) && finite(runnerAdvice.pCal)) {
+        const be = finite(runnerAdvice.breakEvenProb) ? ` vs 打和 ${(runnerAdvice.breakEvenProb * 100).toFixed(1)}%` : "";
+        const evTxt = finite(runnerAdvice.winEv) ? ` · 獨贏 EV ${runnerAdvice.winEv >= 0 ? "+" : ""}${(runnerAdvice.winEv * 100).toFixed(1)}%` : "";
+        return `<div class="wb-runner-advice-strip is-skip" role="region" aria-label="單駒投注建議"><strong>${esc(calShort)} 觀望</strong><span>獨贏 ${runnerAdvice.odds.toFixed(1)}x · 校準 ${(runnerAdvice.pCal * 100).toFixed(1)}%${esc(be)}${esc(evTxt)}</span></div>`;
+      }
+      return "";
+    })();
     const tabs = [
       ["profile", "馬匹檔案"], ["form", "詳細往績"], ["stats", "場地騎練"], ["pace", "預計走位"], ["original", "原始馬簿"],
     ];
@@ -2771,6 +2838,7 @@
             </div>
           </div>
         </section>
+        ${runnerAdviceHtml}
         <div class="wb-tabs" role="tablist" aria-label="馬匹資料分類">
           ${tabs.map(([key, label]) => `<button type="button" id="wb-tab-${key}" role="tab" aria-selected="${state.tab === key}" data-wb-action="set-tab" data-tab="${key}">${label}</button>`).join("")}
         </div>
