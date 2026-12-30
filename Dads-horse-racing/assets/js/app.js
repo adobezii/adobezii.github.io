@@ -1089,6 +1089,7 @@
       </section>
       <div class="toolbar"><div><div class="eyebrow">MEETING OVERVIEW</div><h3>${esc(meetingDate)} · ${esc(venue)} · ${data.races.length} 場</h3></div><span class="toolbar-label">${esc(overviewModelLabel)}</span></div>
       ${renderClassicOverviewAdvicePanel(meetingAdvice)}
+      <div data-v102>${classicDiagnostics()}</div>
       ${renderWetRunnersFinder()}
       <section class="race-grid">${data.races.map((race) => {
         const result = engine.analyze(race, "normal", { weights: customWeights, asOf: data.source.capturedAt });
@@ -1105,10 +1106,11 @@
           : `<span class="tag">${esc(race.className)}</span><span class="tag muted">${race.distance} 米</span>`;
         const raceAdviceItems = meetingAdvice ? meetingAdvice.items.filter((i) => Number(i.raceNo) === Number(race.no) && i.enabled && i.stakeHkd > 0) : [];
         const raceAdviceStake = raceAdviceItems.reduce((s, i) => s + i.stakeHkd, 0);
+        const hasFill = meetingAdvice?.raceSummaries.find(r => r.raceNo === race.no)?.hasFillObservation;
         const raceAdviceStrip = meetingAdvice
           ? (raceAdviceItems.length
-            ? `<div class="classic-race-advice-strip is-bet"><strong>✓ 出擊 ${raceAdviceItems.length} 注 · HK$${raceAdviceStake}</strong><span>${esc(raceAdviceItems.map((i) => `[${i.poolLabel}] ${i.selectionText}`).join(" · "))}</span></div>`
-            : `<div class="classic-race-advice-strip is-skip"><span>cal-v2.1 觀望（無達標 ~3x 正 EV）</span></div>`)
+            ? `<div class="classic-race-advice-strip is-bet"><strong>✓ 核心出擊 ${raceAdviceItems.length} 注 · HK$${raceAdviceStake}</strong><span>${esc(raceAdviceItems.map((i) => `[${i.poolLabel}] ${i.selectionText}`).join(" · "))}</span></div>`
+            : `<div class="classic-race-advice-strip is-skip"><span>cal-v2.1 觀望${hasFill ? ' · <b class="classic-tier-badge is-fill">補位觀察 $0</b>' : ""}</span></div>`)
           : "";
         return `<article class="race-card"><div class="race-head"><div class="race-no">${String(race.no).padStart(2, "0")}</div><span class="race-time">${esc(race.time)}</span></div>
           <h3 class="race-name">${esc(race.name)}</h3><div class="race-meta">${metaTags}<span class="tag ${usingModel ? "" : "muted"}">${usingModel ? (isTop3Model ? `${modelShort} 三駒模型` : `${modelShort} 模型齊備`) : `${result.results.length}／${race.entries.length} 匹可分析`}</span></div>
@@ -1257,38 +1259,65 @@
   // The classic selector loads the card, V9, V9.9.1 and context. Resolve only
   // the additional packaged overlays used by the workbench, never another day.
   let adviceReady = false;
+  const scheduleAdvice = window.GuayanBettingAdvice?.createAdviceRefresh?.(window, refreshSavedAdvice);
   async function loadAdviceOverlays() {
     const meta = window.MeetingSelector?.getMeeting?.(meetingDate);
-    if (!meta?.hasV8Prospective || !meta.hasContext || !window.GuayanBettingAdvice ||
+    if (!meta?.hasV8Prospective || !window.GuayanBettingAdvice ||
         window.MeetingSelector.requestedDate?.() !== meetingDate) return;
-    const load = (prefix) => new Promise((resolve) => {
+    const load = (prefix, suffix = meetingDate) => new Promise((resolve) => {
       const script = document.createElement("script");
-      script.src = `assets/data/${prefix}-${meetingDate}.js`;
+      script.src = `assets/data/${prefix}-${suffix}.js`;
       script.onload = () => resolve(true);
       script.onerror = () => resolve(false);
       document.head.appendChild(script);
     });
-    await Promise.all([
-      load("v10-full-shadow").then((ok) => ok || load("v10-shadow")),
+    // Optional research data must not delay formal advice or reset a ticket draft.
+    const refreshDiagnostics = () => {
+      if (window.MeetingSelector.requestedDate() !== meetingDate) return;
+      const slot = root.querySelector?.("[data-v102]");
+      if (!slot) return;
+      const open = slot.firstElementChild?.open;
+      slot.innerHTML = classicDiagnostics(currentRace()?.no);
+      if (open && slot.firstElementChild) slot.firstElementChild.open = true;
+    };
+    if (!window.PROSPECTIVE_CONFIRMATION) load("prospective-confirmation", "v1").then(refreshDiagnostics);
+    const shadow = load("v10-full-shadow").then((ok) => ok || load("v10-shadow"));
+    const overlays = meta.hasContext ? [
       load("live-adjust"), load("odds-flow"), load("condition-prep"),
       window.BARRIER_TRIALS_REGISTRY?.[meetingDate] ? Promise.resolve(true) : load("barrier-trials"),
-    ]);
-    adviceReady = true;
+    ] : [];
+    await Promise.all([shadow, ...overlays]);
+    adviceReady = Boolean(meta.hasContext);
     if (window.MeetingSelector.requestedDate() === meetingDate) {
+      refreshDiagnostics();
+      if (route().path === "/research/tickets" || dialog.open) return refreshSavedAdvice();
+      if (!adviceReady) return;
       const race = currentRace();
       if (race) refreshAdviceCard(race);
       else render();
     }
   }
 
+  function classicDiagnostics(raceNo, horseNo) {
+    const lines = window.GuayanBettingAdvice?.formatV102Diagnostics?.({
+      date: meetingDate, meeting: data, postrace: state.postrace.snapshot,
+      v9: window.V8_PROSPECTIVE_REGISTRY?.[meetingDate],
+      v10Shadow: window.V10_SHADOW_REGISTRY?.[meetingDate],
+    }, { raceNo, horseNo, confirmation: window.PROSPECTIVE_CONFIRMATION });
+    return lines?.length ? `<details class="v102-diagnostics">
+      <summary>V10.2 研究診斷 · 唯讀 $0 · 不納入正式計劃</summary>
+      ${lines.map(line => `<p>${esc(line)}</p>`).join("")}</details>` : "";
+  }
+
   const advicePrefsKey = `guayan_advice_v1_${meetingDate}`;
   function classicAdvicePrefs() {
-    const prefs = { totalBudget: 500, mode: "tiered", disabledIds: {} };
+    const prefs = { totalBudget: 500, mode: "tiered", minRaces: 5, disabledIds: {} };
     try {
       const saved = JSON.parse(window.localStorage?.getItem(advicePrefsKey) || "{}");
       if (Number.isFinite(Number(saved.budget)) && Number(saved.budget) >= 50)
         prefs.totalBudget = Math.min(50000, Math.floor(Number(saved.budget)));
       if (["flat", "tiered", "capped"].includes(saved.mode)) prefs.mode = saved.mode;
+      if ([0, 3, 5, 7].includes(Number(saved.minRaces))) prefs.minRaces = Number(saved.minRaces);
       if (!saved.inherited && saved.disabledIds && typeof saved.disabledIds === "object") prefs.disabledIds = saved.disabledIds;
     } catch { /* Storage is optional on file://. */ }
     return prefs;
@@ -1299,15 +1328,22 @@
       ? Math.min(50000, Math.max(50, Math.floor(Number(patch.totalBudget) || cur.totalBudget)))
       : cur.totalBudget;
     const nextMode = ["flat", "tiered", "capped"].includes(patch.mode) ? patch.mode : cur.mode;
+    const nextMinRaces = [0, 3, 5, 7].includes(Number(patch.minRaces)) ? Number(patch.minRaces) : cur.minRaces;
     const nextDisabled = patch.disabledIds != null ? patch.disabledIds : cur.disabledIds;
     try {
       window.localStorage?.setItem(advicePrefsKey, JSON.stringify({
         budget: nextBudget,
         mode: nextMode,
+        minRaces: nextMinRaces,
         disabledIds: nextDisabled,
         inherited: false,
       }));
     } catch { /* Storage is optional on file://. */ }
+  }
+  function formatClassicSignedEv(ev) {
+    if (!Number.isFinite(ev)) return "—";
+    const pct = ev * 100;
+    return `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`;
   }
   function computeMeetingAdviceForClassic() {
     const eng = window.GuayanBettingAdvice;
@@ -1321,17 +1357,33 @@
       oddsFlow: window.ODDS_FLOW_REGISTRY?.[meetingDate] ?? null,
       conditionPrep: window.CONDITION_PREP_REGISTRY?.[meetingDate] ?? null,
     });
-    if (!input) return null;
+    if (!input) {
+      scheduleAdvice?.(null);
+      return null;
+    }
     try {
-      const raw = eng.buildMeetingAdvicePlan(input);
+      const prefs = classicAdvicePrefs();
+      const raw = eng.buildMeetingAdvicePlan(input, { minPlayableRaces: prefs.minRaces });
+      scheduleAdvice?.(raw);
       if (raw.date !== meetingDate || raw.shadowOnly || raw.calibration?.version !== eng.CALIBRATION_V2.version) return null;
-      let plan = eng.allocateStakes(raw, classicAdvicePrefs());
+      let plan = eng.allocateStakes(raw, prefs);
       const post = window.POSTRACE_DATA && window.POSTRACE_DATA.date === meetingDate ? window.POSTRACE_DATA : null;
       if (post && typeof eng.settleAdvicePlan === "function") {
         plan = eng.settleAdvicePlan(plan, post);
       }
       return plan;
     } catch { return null; }
+  }
+  function classicQuoteNotice(text) {
+    return text ? `<p class="panel-note" role="status">${esc(text)}</p>` : "";
+  }
+  function classicFillControls() {
+    const current = classicAdvicePrefs().minRaces;
+    return `<div class="advice-tabs" role="group" aria-label="核心及補位觀察目標場次，補位不佔預算">${[0, 3, 5, 7].map(n =>
+      `<button type="button" class="advice-tab-btn ${current === n ? "active" : ""}" aria-pressed="${current === n}" data-action="classic-advice-min-races" data-min-races="${n}">${n ? `觀察補至 ${n} 場` : "純嚴選"}</button>`).join("")}</div>`;
+  }
+  function activeClassicAdvice(row) {
+    return window.GuayanBettingAdvice?.isOfficialItem?.(row) && row.enabled && row.stakeHkd > 0;
   }
   function renderClassicOverviewAdvicePanel(plan) {
     if (!plan) return "";
@@ -1343,10 +1395,11 @@
     const itemsHtml = plan.items.length
       ? `<div class="classic-advice-list">${plan.items.map((row) => {
         const beTxt = Number.isFinite(row.odds) && row.odds > 1 ? ` · 打和 ${(100 / row.odds).toFixed(1)}%` : "";
+        const tierBadge = '<span class="classic-tier-badge is-core">核心正EV</span>';
         return `<label class="classic-advice-row${row.enabled ? "" : " is-disabled"}">
           <input type="checkbox" data-classic-advice-toggle="${esc(row.id)}" ${row.enabled ? "checked" : ""}>
           <span class="tag">R${String(row.raceNo).padStart(2, "0")} ${esc(row.poolLabel)}</span>
-          <span class="classic-advice-main"><strong>${esc(row.selectionText)}</strong><small>${Number.isFinite(row.odds) ? `${row.odds.toFixed(1)}x` : "—"} · 校準 ${(row.pModel * 100).toFixed(1)}%${beTxt} · EV +${(row.ev * 100).toFixed(1)}%</small></span>
+          <span class="classic-advice-main"><strong>${esc(row.selectionText)} ${tierBadge}</strong><small>${Number.isFinite(row.odds) ? `${row.odds.toFixed(1)}x` : "—"} · 校準 ${(row.pModel * 100).toFixed(1)}%${beTxt} · EV ${formatClassicSignedEv(row.ev)}</small></span>
           <strong class="advice-stake-amt">${row.enabled ? `HK$${row.stakeHkd}` : "$0"}</strong>
         </label>`;
       }).join("")}</div>`
@@ -1356,12 +1409,14 @@
     const settledHtml = ss?.settledCount > 0
       ? `<span class="tag">賽後實績 ${ss.wonCount}/${ss.settledCount} 中 · ${ss.netProfitHkd >= 0 ? "+" : ""}HK$${ss.netProfitHkd}（ROI ${ss.roiPct >= 0 ? "+" : ""}${ss.roiPct}%）</span>`
       : "";
+    const tierCountsTxt = plan.fillRaceCount > 0 ? `<span class="classic-tier-badge is-fill">另有 ${plan.fillRaceCount} 場補位觀察 $0</span>` : "";
     return `<section class="panel advice-studio classic-overview-advice" id="classic-overview-advice" aria-label="全日正式投注建議">
       <div class="advice-studio-inner">
         <div class="advice-head-row">
           <div>
             <h3>全日正式投注建議 · ${esc(calLabel)}</h3>
             ${calSummary ? `<p class="panel-note">${esc(calSummary)}</p>` : ""}
+            ${classicQuoteNotice(plan.quoteNotice)}
           </div>
           <div class="classic-advice-actions">
             <button type="button" class="primary-btn" data-action="copy-full-advice-slip">複製全日注單</button>
@@ -1372,7 +1427,8 @@
         <div class="classic-advice-controls">
           <label class="advice-ctrl">總預算 HK$ <input type="number" id="classic-advice-budget" class="select" min="50" max="50000" step="50" value="${plan.budget}" style="width:96px"></label>
           <div class="advice-tabs" role="group" aria-label="注碼分配模式">${modeDefs.map(([m, label]) => `<button type="button" class="advice-tab-btn ${plan.mode === m ? "active" : ""}" aria-pressed="${plan.mode === m}" data-action="classic-advice-mode" data-mode="${m}">${label}</button>`).join("")}</div>
-          <span class="tag">出擊 ${plan.betRaceCount} 場 / ${plan.activeCount} 注（投入 HK$${plan.totalStakedHkd} · 保留 HK$${plan.unspentReserveHkd}）</span>
+          ${classicFillControls()}
+          <span class="tag">出擊 ${plan.betRaceCount} 場 / ${plan.activeCount} 注（投入 HK$${plan.totalStakedHkd} · 保留 HK$${plan.unspentReserveHkd}）</span>${tierCountsTxt}
           ${settledHtml}
         </div>
         ${itemsHtml}
@@ -1466,12 +1522,13 @@
       <div class="advice-studio-inner"><div class="advice-head-row"><div><h3>正式投注建議 · ${esc(calLabel)}</h3>${calSummary ? `<p class="panel-note">${esc(calSummary)}</p>` : ""}</div>${link}</div>`;
     if (!result) return `${head}<p class="blocked">本賽日資料不齊或尚未載入，不提供正式注碼。</p></div></section>`;
     const { plan, summary, items, watch } = result;
-    const activeItems = items.filter((r) => r.enabled && r.stakeHkd > 0);
+    const activeItems = items.filter(activeClassicAdvice);
     const modeDefs = [["flat", "平注 1u"], ["tiered", "信心分級"], ["capped", "保守封頂"]];
     const heatStrip = `<nav class="meeting-heat-strip" aria-label="全日正式建議">${plan.raceSummaries.map(r => {
       const current = r.raceNo === race.no;
-      const count = plan.items.filter(i => i.raceNo === r.raceNo && i.enabled && i.stakeHkd > 0).length;
-      return `<button type="button" class="heat-pill ${count ? "ready" : "hold"}${current ? " current" : ""}" data-action="jump-race" data-race="${r.raceNo}" aria-current="${current ? "page" : "false"}"><strong>R${r.raceNo}</strong><span>${count ? `${count} 注` : r.status === "skip" ? "觀望" : "未分配"}</span></button>`;
+      const raceActive = plan.items.filter(i => i.raceNo === r.raceNo && i.enabled && i.stakeHkd > 0);
+      const count = raceActive.length;
+      return `<button type="button" class="heat-pill ${count ? "ready" : r.hasFillObservation ? "fill" : "hold"}${current ? " current" : ""}" data-action="jump-race" data-race="${r.raceNo}" aria-current="${current ? "page" : "false"}"><strong>R${r.raceNo}</strong><span>${count ? `${count} 注` : r.hasFillObservation ? "觀望 $0" : r.status === "skip" ? "觀望" : "未分配"}</span></button>`;
     }).join("")}</nav>`;
     const tabsHtml = `<div class="advice-tabs" role="group" aria-label="彩池篩選">${["picks", "WIN", "PLA", "QIN", "QPL"].map(key =>
       `<button type="button" class="advice-tab-btn ${key === state.adviceTab ? "active" : ""}" aria-pressed="${key === state.adviceTab}" data-action="select-advice-tab" data-advice-tab="${key}">${key === "picks" ? "全部" : key}</button>`
@@ -1480,13 +1537,14 @@
 
     const cards = items.filter(visible).map(row => {
       const beTxt = Number.isFinite(row.odds) && row.odds > 1 ? ` vs 打和 ${(100 / row.odds).toFixed(1)}%` : "";
+      const tierBadge = '<span class="classic-tier-badge is-core">核心正EV</span>';
       return `<article class="advice-pick-card${row.enabled ? "" : " is-disabled"}">
       <div class="advice-pick-top">
-        <label class="classic-advice-check"><input type="checkbox" data-classic-advice-toggle="${esc(row.id)}" ${row.enabled ? "checked" : ""}> <strong>${esc(row.poolLabel)} ${esc(row.selectionText)}</strong></label>
+        <label class="classic-advice-check"><input type="checkbox" data-classic-advice-toggle="${esc(row.id)}" ${row.enabled ? "checked" : ""}> <strong>${esc(row.poolLabel)} ${esc(row.selectionText)} ${tierBadge}</strong></label>
         <strong class="advice-stake-amt">${row.enabled ? `HK$${row.stakeHkd}` : "$0"}</strong>
       </div>
-      <div class="advice-pick-metrics">校準機率 ${(row.pModel * 100).toFixed(1)}%${beTxt} · 賠率 ${row.odds.toFixed(1)}x · 真實 EV +${(row.ev * 100).toFixed(1)}%</div>
-      <div class="advice-pick-foot">${esc(row.reasons.join(" · "))}${row.enabled && row.stakeHkd > 0 ? `
+      <div class="advice-pick-metrics">校準機率 ${(row.pModel * 100).toFixed(1)}%${beTxt} · 賠率 ${row.odds.toFixed(1)}x · 真實 EV ${formatClassicSignedEv(row.ev)}</div>
+      <div class="advice-pick-foot">${esc(row.reasons.join(" · "))}${activeClassicAdvice(row) ? `
         <button type="button" class="sig-action-btn" data-action="advice-to-ticket" data-item-id="${esc(row.id)}">帶入模擬注單</button>` : ""}</div>
     </article>`;
     }).join("");
@@ -1494,12 +1552,14 @@
     return `${head}<div class="classic-advice-controls">
       <label class="advice-ctrl">研究本金 HK$ <input type="number" id="classic-advice-budget" class="select" min="50" max="50000" step="50" value="${plan.budget}" style="width:96px"></label>
       <div class="advice-tabs" role="group" aria-label="注碼分配模式">${modeDefs.map(([m, label]) => `<button type="button" class="advice-tab-btn ${plan.mode === m ? "active" : ""}" aria-pressed="${plan.mode === m}" data-action="classic-advice-mode" data-mode="${m}">${label}</button>`).join("")}</div>
+      ${classicFillControls()}
       <span>全日研究本金 HK$${plan.budget} · 已分配 HK$${plan.totalStakedHkd} · 保留 HK$${plan.unspentReserveHkd}</span>
     </div>
+      ${classicQuoteNotice(summary.quoteFreshness?.notice)}
       ${heatStrip}<div class="advice-head-row"><strong>${activeItems.length ? `本場已分配 ${activeItems.length} 注（小計 HK$${activeItems.reduce((s, r) => s + r.stakeHkd, 0)}）` : esc(summary.skipReason || "本場未分配注碼")}</strong>
       <button type="button" class="ghost-btn" data-action="copy-advice-summary">複製本場策略摘要</button></div>
       ${tabsHtml}<div class="advice-pick-list">${cards || "此篩選下沒有正式注項"}</div>
-      ${pending.length ? `<details class="advice-watch-details"><summary>觀察／避險候補（HK$0 · ${pending.length} 組）</summary>
+      ${pending.length ? `<details class="advice-watch-details"><summary>觀察／避險候補（HK$0 · ${pending.length} 組）${pending.some(w => w.adviceTier === "fill") ? '<span class="classic-tier-badge is-fill">補位觀察 $0</span>' : ""}</summary>
         <ul>${pending.map(w => `<li>${esc(w.poolLabel)} ${esc(w.selectionText)} · ${esc(w.reasons.join(" · "))}</li>`).join("")}</ul></details>` : ""}
       </div></section>`;
   }
@@ -1755,6 +1815,7 @@
         ${storageRestricted ? `<div class="notice">本瀏覽器限制離線本地儲存，跑法覆核僅暫存本次分頁；離線前請務必點擊上方「匯出人工跑法覆核包 JSON」。</div>` : ""}
       </div></aside></div>
       ${renderBettingAdvice(race)}
+      <div data-v102>${classicDiagnostics(race.no)}</div>
       ${renderModelResearch(race)}
       <div data-pool-panel></div>
       ${renderAnalysisDeck(race, analysis)}
@@ -2012,8 +2073,8 @@
     const pairStatusText = (pairKey) => {
       if (!advicePlan) return "—";
       const matchKey = (arr) => (arr || []).join("-") === pairKey;
-      const hitQin = advicePlan.items.some((it) => Number(it.raceNo) === Number(race.no) && it.pool === "QIN" && matchKey(it.horses));
-      const hitQpl = advicePlan.items.some((it) => Number(it.raceNo) === Number(race.no) && it.pool === "QPL" && matchKey(it.horses));
+      const hitQin = advicePlan.items.find((it) => Number(it.raceNo) === Number(race.no) && it.pool === "QIN" && matchKey(it.horses));
+      const hitQpl = advicePlan.items.find((it) => Number(it.raceNo) === Number(race.no) && it.pool === "QPL" && matchKey(it.horses));
       const cappedQin = advicePlan.watchlist.some((w) => Number(w.raceNo) === Number(race.no) && w.pool === "QIN" && w.oddsCapped && matchKey(w.horses));
       const watchAny = advicePlan.watchlist.some((w) => Number(w.raceNo) === Number(race.no) && (w.pool === "QIN" || w.pool === "QPL") && matchKey(w.horses));
       if (hitQin && hitQpl) return "✓ 連贏+位置Q出擊";
@@ -2216,6 +2277,16 @@
     dialog.showModal();
     dialog.querySelector("button").focus();
   }
+  function horseAdviceHtml(race, no) {
+    const advice = computeRaceAdviceSummary(race);
+    const onHorse = row => row.horses.includes(Number(no));
+    const picks = advice?.items.filter(row => onHorse(row) && activeClassicAdvice(row)) || [];
+    const fill = advice?.watch.find(row => row.adviceTier === "fill" && onHorse(row));
+    const adviceText = picks.length ? picks.map(row => `${row.poolLabel} HK$${row.stakeHkd}`).join(" · ")
+      : fill ? `${fill.poolLabel} 補位觀察 $0` : "觀望";
+    const formal = advice ? `<p class="panel-note">cal-v2.1 · ${esc(adviceText)}</p>${classicQuoteNotice(advice.summary.quoteFreshness?.notice)}` : "";
+    return formal + classicDiagnostics(race.no, no);
+  }
   function showHorse(race, no) {
     const item = analyze(race).allResults.find((r) => r.entry.no === Number(no));
     if (!item) return;
@@ -2235,6 +2306,7 @@
       </div>` : "";
     dialog.innerHTML = `<div class="drawer-card"><button class="drawer-close" data-action="close-dialog" aria-label="關閉馬匹詳情">×</button>
       <div class="eyebrow">RACE ${race.no} · HORSE ${e.no} · ${esc(e.code)}</div><h1 id="horse-title" class="drawer-title">${esc(e.name)}</h1><p class="race-subtitle">${esc(e.jockey)} · ${esc(e.trainer)}</p>
+      <div data-horse-advice="${e.no}" data-race="${race.no}">${horseAdviceHtml(race, e.no)}</div>
       ${profHtml}
       <div class="drawer-section"><h4>研究分數 ${scoreText(item.score)}</h4><p class="panel-note">基準 ${scoreText(item.baselineScore)}／情境 ${scoreText(item.scenarioScore)} · 觀測權重 ${scoreText(item.observedWeight)}%</p>
       ${Object.keys(labels).map((key) => { const f = item.features[key]; return `<div class="feature-row"><div><strong>${labels[key]}</strong><span>${scoreText(item.subs[key])}</span></div><div class="bar"><i style="width:${item.subs[key] ?? 0}%"></i></div><p>${esc(f.note)}</p><small>狀態：${f.value == null ? "缺失" : "由官方資料衍生的研究分數"} · PDF ${[...new Set(f.sourceRefs.map((r) => r.page).filter(Boolean))].join("、") || "—"} 頁</small></div>`; }).join("")}</div>
@@ -2249,8 +2321,18 @@
     dialog.showModal();
     dialog.querySelector("button").focus();
   }
+  const advicePools = new Set(["WIN", "PLA", "QIN", "QPL"]);
+  function classicMarketSnapshots(raceNo) {
+    const context = marketContext();
+    const raw = Array.isArray(context.snapshots) ? context.snapshots : [];
+    const book = window.GuayanBettingAdvice?.adviceMarketForRace?.({ date: meetingDate, meeting: data, context }, raceNo);
+    if (book && !book.quoteFreshness) return raw;
+    if (!book && meetingDate < new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)) return raw;
+    const otherPools = raw.filter(s => s.raceNo === raceNo && !advicePools.has(s.pool));
+    return book ? book.context.snapshots.concat(otherPools) : otherPools;
+  }
   function latestMarketQuotes(race) {
-    const snapshots = Array.isArray(marketContext().snapshots) ? marketContext().snapshots : [];
+    const snapshots = classicMarketSnapshots(race.no);
     const latest = {};
     const runners = new Set(race.entries.map((entry) => entry.no));
     const singles = new Set(race.entries.map((entry) => `horse-${entry.no}`));
@@ -2470,6 +2552,7 @@
     return series;
   }
   function renderMarkets() {
+    computeMeetingAdviceForClassic();
     const context = marketContext();
     const summaries = window.MarketHeatEngine?.summarize(context, { meetingId });
     const marketRows = (summaries || []).map((item) => `<tr><td>${esc(item.pool || "—")}</td><td>${esc(item.status)}</td><td>${item.heatScore == null ? "—" : scoreText(item.heatScore)}</td><td>${item.selectionSharePct == null ? "—" : `${scoreText(item.selectionSharePct)}%`}</td><td>${item.quoteChangePct == null ? "—" : `${scoreText(item.quoteChangePct)}%`}</td><td>${esc(item.methodologyNote || "—")}</td></tr>`).join("");
@@ -2551,17 +2634,22 @@
       <div class="blocked">${serviceEligible ? "合法賠率來源只有固定公開投注頁。頁面若只返回 SPA 空殼，就保持 unavailable，不會改用 App 私人接口。已核對的賠率可使用下方 CSV／JSON 手動匯入。" : importEligible ? "合法賠率來源為公開投注頁；由於馬會公開頁為 SPA 空殼，請直接於下方「快速貼上／批次錄入賠率」或匯入 CSV／JSON，即可建立本機多時間點賠率走勢。" : pdfOnlyMessage}</div>
       <div class="blocked">直播串流不在合法資料範圍：App 只接收由呼叫方傳入的 videoUrl，本項目不會抓取、轉載或播放直播。</div>
       ${contextProgress}${state.contextSync.error ? `<div class="form-error" role="alert">${esc(state.contextSync.error)}</div>` : ""}
-      <div class="table-wrap"><table><thead><tr><th>場次</th><th>馬匹</th><th>最新獨贏</th><th>最新位置</th><th>截止時間</th><th>狀態</th><th>本次顯示快照</th></tr></thead><tbody>${quoteRows || '<tr><td colspan="7">目前沒有已匯入賠率；不會把缺失轉成 0。</td></tr>'}</tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>場次</th><th>馬匹</th><th>最新獨贏</th><th>最新位置</th><th>截止時間</th><th>狀態</th><th>本次顯示快照</th></tr></thead><tbody data-market-quotes>${quoteRows || '<tr><td colspan="7">目前沒有已匯入賠率；不會把缺失轉成 0。</td></tr>'}</tbody></table></div>
       <div class="table-wrap"><table><thead><tr><th>彩池</th><th>狀態</th><th>代理分數</th><th>可觀察份額</th><th>賠率變化</th><th>限制</th></tr></thead><tbody>${marketRows || '<tr><td colspan="6">目前沒有獲批准的市場快照；不會把缺失轉成 0，也不會計算 EV／ROI。</td></tr>'}</tbody></table></div></section>
       ${importPanel}<section class="panel"><div class="panel-head"><div><h3>歷史天氣資料</h3><p class="panel-note">HKO 日雨量、日平均氣溫、風速及相對濕度；整日統計只作歷史觀測。</p></div>${historicalAction}</div>${historicalJob?.status === "running" ? `<div class="sync-progress">已處理 ${historicalJob.completed || 0}／${historicalJob.total || 5} 個歷史資料源</div>` : ""}${state.historicalWeather.error ? `<div class="form-error">${esc(state.historicalWeather.error)}</div>` : ""}${historicalSummary}</section><div class="explain"><strong>來源版本</strong><br>資料截點 ${esc(data.source.capturedAt)}<br>PDF SHA-256：<code class="hash">${esc(data.source.sha256)}</code><br>市場時間線：${esc(context.timelineStatus || "unavailable")}；未有多個實際時間快照時不補造開盤至臨場變化。<br>天氣狀態：${esc(weatherStatus)}；current weather 不會改寫歷史賽前 ranking-v1。</div>`;
   }
   function toTicketMarketSnapshots(plan) {
     // Strictly preserves TicketEngine's price-quote-v1 & ["official", "manual_verified"] gate.
-    const rawSnaps = Array.isArray(marketContext().snapshots) ? marketContext().snapshots : [];
     const raceNos = plan.legs.map((l) => l.raceNo);
+    const rawSnaps = advicePools.has(plan.poolCode) && raceNos.length === 1
+      ? classicMarketSnapshots(Number(raceNos[0])) : marketContext().snapshots || [];
     const matched = rawSnaps.filter((s) => s.meetingId === meetingId && s.pool === plan.poolCode && raceNos.includes(s.raceNo));
     if (!matched.length) return [];
-    const latestAsOf = matched.reduce((acc, s) => (Date.parse(s.asOf || "") > Date.parse(acc || "") ? s.asOf : acc), "");
+    const latestAsOf = matched.reduce((acc, s) => {
+      const time = s.asOf ?? s.capturedAt;
+      return Date.parse(time) > (acc ? Date.parse(acc) : -Infinity) ? time : acc;
+    }, "");
+    if (!latestAsOf) return [];
     const byKey = {};
     for (const s of matched) {
       const q = s.quote?.value?.value;
@@ -2582,7 +2670,7 @@
     return [{
       id: `adapted-${meetingId}-${plan.poolCode}-${raceNos.join("-")}`,
       status: "open",
-      asOf: latestAsOf || new Date().toISOString(),
+      asOf: latestAsOf,
       scope: { meetingId, raceNos, poolCode: plan.poolCode },
       quotes: byKey,
     }];
@@ -2613,9 +2701,10 @@
       <div class="table-wrap"><table><thead><tr><th>行</th><th>選項${def.orderWithinLeg === "ordered" ? "（名次有序）" : "（無序）"}</th><th>金額</th><th>識別碼（SHA-256）</th></tr></thead><tbody>${plan.lines.slice(0, 100).map((line, i) => `<tr><td>${i + 1}</td><td>${line.selection.legs.map((leg) => `R${leg.raceNo}: ${leg.slots.map((slot) => slot.horseNo).join(def.orderWithinLeg === "ordered" ? " → " : " + ")}`).join(" / ")}</td><td>${money(line.stakeCents)}</td><td><code title="${esc(line.selectionKey)}">${esc(line.selectionKey.slice(0, 19))}…</code></td></tr>`).join("")}</tbody></table></div>
       <p class="footnote panel-padding">${plan.lines.length > 100 ? "畫面只顯示首 100 行；總數及總額涵蓋全部選項。" : "每行有獨立選項識別碼，可供未來正式派彩回查。"} 不包含官方最小投注單位或跨場開售安排的認證。</p></section>` : "";
     const meetingAdvice = computeMeetingAdviceForClassic();
-    const adviceQuickItems = (meetingAdvice?.items || []).filter((it) => it.enabled && it.stakeHkd > 0);
+    const adviceQuickItems = (meetingAdvice?.items || []).filter(activeClassicAdvice);
     const adviceQuickHtml = `<div class="explain classic-ticket-advice">
       <strong>今日 cal-v2.1 穩健 ~3x 正式建議快捷帶入</strong>
+      ${classicQuoteNotice(meetingAdvice?.quoteNotice)}
       ${adviceQuickItems.length
         ? `<div class="classic-ticket-advice-list">${adviceQuickItems.map((it) => `<div class="classic-ticket-advice-row"><span>R${String(it.raceNo).padStart(2, "0")} [${esc(it.poolLabel)}] ${esc(it.selectionText)} @${it.odds.toFixed(1)}x（HK$${it.stakeHkd}）</span><button type="button" class="sig-action-btn" data-action="advice-to-ticket" data-item-id="${esc(it.id)}">帶入</button></div>`).join("")}</div>`
         : `<p class="panel-note" style="margin:6px 0 0">今日目前無達標 ~3x 正式注項；仍可於左側手動試算任意彩池組合。</p>`}
@@ -2632,7 +2721,8 @@
       <div class="form-columns"><label class="form-field">每單位研究注額（HK$）<input name="stake" class="select" type="number" value="${draftValue("stake", "10")}" min=".01" max="1000000" step=".01" required></label><label class="form-field">每行單位數<input name="units" class="select" type="number" value="${draftValue("units", "1")}" min="1" max="1000" step="1" required></label><label class="form-field">預算硬上限（HK$）<input name="budget" class="select" type="number" value="${draftValue("budget", "1000")}" min=".01" max="1000000" step=".01" required></label></div>
       <button class="primary-btn" type="submit" ${state.ticketBusy ? "disabled" : ""}>${state.ticketBusy ? "正在計算…" : "試算組合與總額"}</button><p id="ticket-error" class="form-error" role="alert">${esc(state.ticketError || "")}</p>
       </form><div class="blocked">跨場次腿序由你指定，只作數學試算，不宣稱是馬會正式開售安排。系統最多展開 10,000 行，超出預算或重複馬號即拒絕。</div></div></section>
-      <aside>${adviceQuickHtml}<div class="explain"><strong>四連環與四重彩有甚麼分別？</strong><br>四匹指定馬：四連環 FF 只有 1 個無序組合；四重彩 QTT 有 24 個有序排列。總額也會跟隨選項數量改變。</div></aside></div>${preview}`;
+      <aside>${adviceQuickHtml}<div data-v102>${classicDiagnostics()}</div>
+      <div class="explain"><strong>四連環與四重彩有甚麼分別？</strong><br>四匹指定馬：四連環 FF 只有 1 個無序組合；四重彩 QTT 有 24 個有序排列。總額也會跟隨選項數量改變。</div></aside></div>${preview}`;
   }
   function postraceStatusLabel(status) {
     return ({
@@ -2887,9 +2977,9 @@
       ${renderReviewStatusPanel(records)}`;
   }
   function invalid(message) { return `<div class="notice">${esc(message)}</div>${renderOverview()}`; }
-  function render() {
+  function render(keepDialog = false) {
     if (window.MeetingSelector?.ensureSelection()) return;
-    if (dialog.open) dialog.close();
+    if (dialog.open && keepDialog !== true) dialog.close();
     const r = route(), race = currentRace();
     let content;
     if (race) content = renderRace(race);
@@ -3318,6 +3408,15 @@
       }
       return;
     }
+    if (action === "classic-advice-min-races") {
+      const n = Number(target.dataset.minRaces);
+      if ([0, 3, 5, 7].includes(n)) {
+        saveClassicAdvicePrefs({ minRaces: n });
+        if (race) refreshAdviceCard(race);
+        else render();
+      }
+      return;
+    }
     if (action === "reset-classic-advice") {
       saveClassicAdvicePrefs({ disabledIds: {} });
       if (race) refreshAdviceCard(race);
@@ -3340,7 +3439,7 @@
     if (action === "copy-advice-summary" && race) {
       const result = computeRaceAdviceSummary(race);
       if (!result) return notify("正式建議暫不可用。");
-      const active = result.items.filter((i) => i.enabled && i.stakeHkd > 0);
+      const active = result.items.filter(activeClassicAdvice);
       const lines = active.map(i => `[${i.poolLabel}] ${i.selectionText} HK$${i.stakeHkd}`);
       const text = `${meetingDate} R${race.no} cal-v2.1｜${lines.join(" · ") || result.summary.skipReason || "本場未分配注碼"}`;
       state.lastCopiedSummary = text;
@@ -3357,7 +3456,7 @@
     }
     if (action === "advice-to-ticket") {
       const plan = computeMeetingAdviceForClassic();
-      const item = plan?.items?.find(i => i.id === target.dataset.itemId && i.enabled && i.stakeHkd > 0);
+      const item = plan?.items?.find(i => i.id === target.dataset.itemId && activeClassicAdvice(i));
       if (!item) return notify("此項已不在正式建議內。");
       const { pool, raceNo, stakeHkd: stake } = item;
       const horses = item.horses.join(",");
@@ -3544,16 +3643,44 @@
   }
   window.addEventListener("hashchange", render);
   function refreshSavedAdvice() {
+    const slot = dialog.open && dialog.querySelector("[data-horse-advice]");
+    const detailRace = slot && data.races.find(r => r.no === Number(slot.dataset?.race));
+    if (detailRace) slot.innerHTML = horseAdviceHtml(detailRace, slot.dataset.horseAdvice);
     if (!adviceReady) return;
+    const path = route().path;
+    if (path === "/research/tickets" || path === "/markets") {
+      // Refresh both market simulation and shortcuts without replacing the
+      // live form, including partially typed numbers and the caret.
+      const template = document.createElement("template");
+      if (template.content) {
+        const tickets = path === "/research/tickets";
+        template.innerHTML = tickets ? renderTickets() : renderMarkets();
+        for (const selector of tickets ? [".classic-ticket-advice", ".ticket-preview"] : ["[data-market-quotes]"]) {
+          const next = template.content.querySelector(selector);
+          if (next) root.querySelector(selector)?.replaceWith(next);
+        }
+        return;
+      }
+    }
     const race = currentRace();
-    if (race) refreshAdviceCard(race);
-    else render();
+    if (!race && ![home, "/markets", "/research/tickets"].includes(path)) return;
+    const edit = document.activeElement;
+    const draft = edit?.id === "classic-advice-budget" ? edit.value : null;
+    if (race && root.querySelector("#advice-studio")?.replaceWith) {
+      refreshAdviceCard(race);
+      const pairs = root.querySelector("#analysis-panel-pairs .tabpanel-inner");
+      if (pairs) pairs.innerHTML = renderPairResearch(race);
+    } else render(true);
+    if (draft !== null) {
+      const field = document.getElementById("classic-advice-budget");
+      if (field) {
+        field.value = draft;
+        field.focus({ preventScroll: true });
+      }
+    }
   }
   window.addEventListener("storage", event => {
     if (event.key === advicePrefsKey || event.key === null) refreshSavedAdvice();
-  });
-  window.addEventListener("pageshow", event => {
-    if (event.persisted) refreshSavedAdvice();
   });
   window.HORSE_RACING_RANKING = { weights: engine.WEIGHTS, analyze: engine.analyze };
   window.reviewComparisonForTest = reviewComparisonForTest;

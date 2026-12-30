@@ -527,6 +527,19 @@ img {
   font-size: 14px;
 }
 
+.v102-diagnostics {
+  margin-block: 12px;
+  padding-inline: 14px;
+  border: 1px dashed var(--wb-line);
+  border-radius: 10px;
+  color: var(--wb-ink-soft);
+  font-size: .875rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.v102-diagnostics > summary { padding-block: 10px; cursor: pointer; font-weight: 600; }
+.v102-diagnostics > p { margin: 0 0 10px; white-space: pre-line; font-variant-numeric: tabular-nums; }
+
 .wb-confirmation-panel {
   margin-bottom: 18px;
   padding: 14px 18px;
@@ -3480,4 +3493,46 @@ th[aria-sort="descending"] .wb-sort-btn::after {
 .wb-runner-advice-strip.is-drift {
   border-color: rgba(14, 116, 144, 0.35);
   background: rgba(14, 116, 144, 0.07);
+}
+
+.wb-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  vertical-align: middle;
+}
+.wb-tier-badge.is-core {
+  background: color-mix(in srgb, var(--wb-accent, #1b6f5c) 16%, transparent);
+  color: var(--wb-accent, #1b6f5c);
+  border: 1px solid color-mix(in srgb, var(--wb-accent, #1b6f5c) 38%, transparent);
+}
+.wb-tier-badge.is-fill {
+  background: color-mix(in srgb, #b45309 14%, transparent);
+  color: #b45309;
+  border: 1px solid color-mix(in srgb, #b45309 35%, transparent);
+}
+.wb-fill-tag {
+  display: block;
+  font-size: 10px;
+  color: #b45309;
+  font-weight: 600;
+}
+.wb-advice-status.is-fill,
+.wb-runner-advice-strip.is-fill {
+  border-color: color-mix(in srgb, #b45309 38%, transparent);
+  background: color-mix(in srgb, #b45309 9%, var(--wb-surface, #fff));
+  color: #92400e;
+}
+.wb-race-advice-card.is-fill {
+  border-color: color-mix(in srgb, #b45309 35%, var(--wb-line, #e2ded5));
+}
+[data-theme="dark"] .wb-tier-badge.is-fill,
+[data-theme="dark"] .wb-fill-tag,
+[data-theme="dark"] .wb-advice-status.is-fill,
+[data-theme="dark"] .wb-runner-advice-strip.is-fill {
+  color: #fbbf24;
 }

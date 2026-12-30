@@ -787,6 +787,19 @@ dialog[open] {
 .trend-chart .top1, .trend-chart circle { stroke: var(--blue); fill: var(--blue); }
 .trend-chart .top3 { stroke: var(--status-green-fg); }
 
+.v102-diagnostics {
+  margin-block: 12px;
+  padding-inline: 14px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  color: var(--ink-soft);
+  font-size: .875rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.v102-diagnostics > summary { padding-block: 10px; cursor: pointer; font-weight: 600; }
+.v102-diagnostics > p { margin: 0 0 10px; white-space: pre-line; font-variant-numeric: tabular-nums; }
+
 /* Full-width Betting Decision Studio & R1-R10 Heat Strip */
 .advice-studio { margin-top: 18px; }
 .advice-studio-inner { padding: 20px 22px; display: grid; gap: 14px; }
@@ -943,3 +956,11 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .classic-ticket-advice-list { display: grid; gap: 6px; margin-top: 8px; }
 .classic-ticket-advice-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.84rem; }
 .classic-ticket-advice-row .sig-action-btn { white-space: nowrap; flex-shrink: 0; }
+
+.classic-tier-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 0.72rem; font-weight: 700; vertical-align: middle; margin-left: 4px; }
+.classic-tier-badge.is-core { background: rgba(27, 111, 92, 0.14); color: #1b6f5c; border: 1px solid rgba(27, 111, 92, 0.35); }
+.classic-tier-badge.is-fill { background: rgba(180, 83, 9, 0.12); color: #b45309; border: 1px solid rgba(180, 83, 9, 0.32); }
+.classic-race-advice-strip.is-fill { border-color: rgba(180, 83, 9, 0.35); background: rgba(180, 83, 9, 0.08); color: #92400e; }
+.heat-pill.fill { border-color: rgba(180, 83, 9, 0.45); background: rgba(180, 83, 9, 0.1); }
+[data-theme="dark"] .classic-tier-badge.is-fill,
+[data-theme="dark"] .classic-race-advice-strip.is-fill { color: #fbbf24; }
