@@ -1,3 +1,4 @@
+/* Generated from data/meetings-manifest.json. Do not edit manually. */
 window.MEETINGS_MANIFEST = {
   "schemaVersion": "meetings-manifest-v1",
   "meetings": [
@@ -142,6 +143,24 @@ window.MEETINGS_MANIFEST = {
       "serviceEnabled": false,
       "importEnabled": true,
       "hasPostrace": true,
+      "hasContext": true,
+      "hasSheet": false,
+      "hasV7Prospective": false,
+      "hasV8Prospective": true,
+      "hasV991Prospective": true,
+      "hasOfficialGear": true,
+      "hasBarrierTrials": true
+    },
+    {
+      "date": "2027-01-01",
+      "meetingId": "2027-01-01-ST",
+      "venue": "ST",
+      "venueName": "沙田",
+      "raceCount": 11,
+      "firstRaceEventAt": "2027-01-01T12:30:00+08:00",
+      "serviceEnabled": false,
+      "importEnabled": true,
+      "hasPostrace": false,
       "hasContext": true,
       "hasSheet": false,
       "hasV7Prospective": false,
