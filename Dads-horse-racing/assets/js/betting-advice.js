@@ -214,11 +214,57 @@
     return null;
   }
 
+  const snapshotIndexCache = new WeakMap();
+  const validatedSnapshotsCache = new WeakMap();
+
+  function getSnapshotIndex(snaps) {
+    if (!Array.isArray(snaps) || snaps.length <= 64) return null;
+    const n = snaps.length;
+    let cached = snapshotIndexCache.get(snaps);
+    if (!cached || cached.length !== n || cached.first !== snaps[0] || cached.last !== snaps[n - 1]) {
+      const byRace = new Map();
+      const byRacePool = new Map();
+      for (let i = 0; i < n; i += 1) {
+        const snap = snaps[i];
+        if (!snap) continue;
+        const rno = Number(snap.raceNo);
+        let raceList = byRace.get(rno);
+        if (!raceList) {
+          raceList = [];
+          byRace.set(rno, raceList);
+        }
+        raceList.push(snap);
+        const rpKey = `${rno}|${snap.pool}`;
+        let poolList = byRacePool.get(rpKey);
+        if (!poolList) {
+          poolList = [];
+          byRacePool.set(rpKey, poolList);
+        }
+        poolList.push(snap);
+      }
+      cached = { length: n, first: snaps[0], last: snaps[n - 1], byRace, byRacePool };
+      snapshotIndexCache.set(snaps, cached);
+    }
+    return cached;
+  }
+
+  function snapshotsForRace(snaps, raceNo) {
+    if (!Array.isArray(snaps) || !snaps.length) return [];
+    const index = getSnapshotIndex(snaps);
+    return index ? (index.byRace.get(Number(raceNo)) || []) : snaps;
+  }
+
+  function snapshotsForRacePool(snaps, raceNo, pool) {
+    if (!Array.isArray(snaps) || !snaps.length) return [];
+    const index = getSnapshotIndex(snaps);
+    return index ? (index.byRacePool.get(`${Number(raceNo)}|${pool}`) || []) : snaps;
+  }
+
   function buildPoolMarketMap(context, raceNo, pool, placeSlots = 3, { includeQuoteTime = false } = {}) {
     const snaps = context?.snapshots;
     if (!Array.isArray(snaps)) return new Map();
     const quotes = new Map();
-    for (const snap of snaps) {
+    for (const snap of snapshotsForRacePool(snaps, raceNo, pool)) {
       if (Number(snap.raceNo) !== Number(raceNo) || snap.pool !== pool || snap.status !== "available") continue;
       const key = String(snap.selectionKey || "");
       const odds = extractSnapshotOdds(snap);
@@ -274,7 +320,7 @@
     const quotes = new Map();
     const snaps = context?.snapshots;
     if (Array.isArray(snaps)) {
-      for (const snap of snaps) {
+      for (const snap of snapshotsForRacePool(snaps, raceNo, pool)) {
         if (Number(snap.raceNo) !== Number(raceNo) || snap.pool !== pool || snap.status !== "available") continue;
         const pairKey = parsePairSelectionKey(snap.selectionKey);
         const odds = extractSnapshotOdds(snap);
@@ -465,8 +511,24 @@
       && (row.date == null || row.date === date) && (row.meetingDate == null || row.meetingDate === date);
     if (!date || typeof id !== "string" || !id.startsWith(`${date}-`) || !matches(source) ||
         !Array.isArray(meeting.races) || !matches(v9) || v9.meetingDate !== date || !Array.isArray(v9.races) ||
-        !matches(context) || context.meetingId !== id || !Array.isArray(context.snapshots) || !context.snapshots.length ||
-        context.snapshots.some(row => !matches(row) || row.meetingId !== id) ||
+        !matches(context) || context.meetingId !== id || !Array.isArray(context.snapshots) || !context.snapshots.length) return null;
+    const snaps = context.snapshots;
+    let snapsValid = false;
+    if (snaps.length > 64) {
+      const cached = validatedSnapshotsCache.get(snaps);
+      if (cached && cached.id === id && cached.date === date && cached.length === snaps.length &&
+          cached.first === snaps[0] && cached.last === snaps[snaps.length - 1]) {
+        snapsValid = cached.valid;
+      } else {
+        snapsValid = !snaps.some(row => !matches(row) || row.meetingId !== id);
+        validatedSnapshotsCache.set(snaps, {
+          id, date, length: snaps.length, first: snaps[0], last: snaps[snaps.length - 1], valid: snapsValid,
+        });
+      }
+    } else {
+      snapsValid = !snaps.some(row => !matches(row) || row.meetingId !== id);
+    }
+    if (!snapsValid ||
         [v10Shadow, v991, liveAdjust, oddsFlow, conditionPrep].some(row => row && !matches(row))) return null;
 
     const models = new Map();
@@ -611,7 +673,7 @@
     const latest = new Map();
     const seen = new Set();
     const snaps = input.context?.snapshots;
-    for (const snap of Array.isArray(snaps) ? snaps : []) {
+    for (const snap of snapshotsForRace(snaps, raceNo)) {
       if (Number(snap?.raceNo) !== raceNo || !["WIN", "PLA", "QIN", "QPL"].includes(snap.pool)) continue;
       const key = snap.pool === "WIN" || snap.pool === "PLA"
         ? /^horse-(\d+)$/.exec(snap.selectionKey)?.[1] : parsePairSelectionKey(snap.selectionKey);

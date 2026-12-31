@@ -1247,6 +1247,18 @@
     toastTimer = setTimeout(() => toast.classList.remove("wb-show"), 2800);
   }
 
+  function todayHkDate() {
+    return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  }
+
+  function scriptUrl(src, { live = false, date = "" } = {}) {
+    if (!live || location.protocol === "file:" || !date || date < todayHkDate()) {
+      return src;
+    }
+    // 當日或未來開賽日之即時動態檔採 5 分鐘版本桶，兼顧新鮮度與快取命中
+    return `${src}?v=${Math.floor(Date.now() / 300000)}`;
+  }
+
   function loadScript(src) {
     return new Promise((resolve, reject) => {
       const script = document.createElement("script");
@@ -1261,9 +1273,9 @@
     });
   }
 
-  async function optionalScript(src) {
+  async function optionalScript(src, opts = {}) {
     try {
-      await loadScript(`${src}?v=${Date.now()}`);
+      await loadScript(scriptUrl(src, opts));
       return true;
     } catch (_) {
       return false;
@@ -1437,8 +1449,7 @@
     renderLoading("正在整理馬簿資料…");
     modelCache = new Map();
     delete window.POOL_SIGNALS_REGISTRY?.[date];
-    await optionalScript(`assets/data/pool-signals-${date}.js`);
-    if (loadSequence !== meetingLoadSequence) return;
+    const poolSignalsPromise = optionalScript(`assets/data/pool-signals-${date}.js`, { live: true, date });
     const imported = await getImported(date);
     if (loadSequence !== meetingLoadSequence) return;
     const manifest = window.MEETINGS_MANIFEST?.meetings?.find(item => (item.date === date));
@@ -1453,6 +1464,8 @@
       }
     }
     if (importedMeeting) {
+      await poolSignalsPromise;
+      if (loadSequence !== meetingLoadSequence) return;
       state.date = date;
       state.meeting = importedMeeting;
       state.officialGear = null;
@@ -1470,43 +1483,69 @@
       return;
     }
     if (!manifest) throw new Error("找不到這個賽日的本地資料。");
-    await loadScript(`assets/data/meeting-${date}.js?v=${Date.now()}`);
-    const meeting = window.MEETING_REGISTRY?.[date];
-    if (!meeting || meeting.source?.meetingDate !== date) throw new Error("賽日資料不符，已停止載入。");
+
     delete window.RACEBOOK_REGISTRY?.[date];
     delete window.V991_PROSPECTIVE_REGISTRY?.[date];
-    await optionalScript(`assets/data/racebook-${date}.js`);
     delete window.OFFICIAL_GEAR_REGISTRY?.[date];
-    if (manifest.hasOfficialGear) await optionalScript(`assets/data/official-gear-${date}.js`);
-    if (manifest.hasV991Prospective || date === DEFAULT_DATE) {
-      await optionalScript(`assets/data/v991-prospective-${date}.js`);
-    }
     delete window.V8_PROSPECTIVE_REGISTRY?.[date];
-    if (manifest.hasV8Prospective) {
-      await optionalScript(`assets/data/v8-prospective-${date}.js`);
-    }
     delete window.V10_SHADOW_REGISTRY?.[date];
-    if (manifest.hasV8Prospective) {
-      const loadedFull = await optionalScript(`assets/data/v10-full-shadow-${date}.js`);
-      if (!loadedFull) await optionalScript(`assets/data/v10-shadow-${date}.js`);
-    }
     delete window.LIVE_ADJUST_REGISTRY?.[date];
-    if (manifest.hasV8Prospective) {
-      await optionalScript(`assets/data/live-adjust-${date}.js`);
-    }
     delete window.ODDS_FLOW_REGISTRY?.[date];
-    if (manifest.hasContext) {
-      await optionalScript(`assets/data/odds-flow-${date}.js`);
-      await optionalScript(`assets/data/context-${date}.js`);
-    }
     delete window.CONDITION_PREP_REGISTRY?.[date];
-    await optionalScript(`assets/data/condition-prep-${date}.js`);
     delete window.BARRIER_TRIALS_REGISTRY?.[date];
-    await optionalScript(`assets/data/barrier-trials-${date}.js`);
     delete window.ADVICE_SHADOW_REGISTRY?.[date];
-    if (manifest.hasContext) await optionalScript(`assets/data/advice-shadow-${date}.js`);
-    await optionalScript(`assets/data/postrace-${date}.js`);
+    if (window.MARKET_CONTEXT?.meetingId?.startsWith(`${date}-`) === false) {
+      delete window.MARKET_CONTEXT;
+    }
+
+    // 階段 1：主賽日與所有輕量 overlay 全並行載入；大型盤口 context 同步開跑但不阻塞首屏
+    let contextSettled = !manifest.hasContext;
+    const contextPromise = manifest.hasContext
+      ? optionalScript(`assets/data/context-${date}.js`, { live: true, date }).finally(() => {
+        contextSettled = true;
+      })
+      : Promise.resolve(false);
+
+    const stage1Tasks = [
+      poolSignalsPromise,
+      loadScript(scriptUrl(`assets/data/meeting-${date}.js`, { live: false, date })),
+      optionalScript(`assets/data/racebook-${date}.js`, { live: false, date }),
+      optionalScript(`assets/data/condition-prep-${date}.js`, { live: false, date }),
+      optionalScript(`assets/data/barrier-trials-${date}.js`, { live: false, date }),
+      optionalScript(`assets/data/postrace-${date}.js`, { live: true, date }),
+    ];
+    if (manifest.hasOfficialGear) {
+      stage1Tasks.push(optionalScript(`assets/data/official-gear-${date}.js`, { live: false, date }));
+    }
+    if (manifest.hasV991Prospective || date === DEFAULT_DATE) {
+      stage1Tasks.push(optionalScript(`assets/data/v991-prospective-${date}.js`, { live: false, date }));
+    }
+    if (manifest.hasV8Prospective) {
+      stage1Tasks.push(
+        optionalScript(`assets/data/v8-prospective-${date}.js`, { live: false, date }),
+        optionalScript(`assets/data/v10-full-shadow-${date}.js`, { live: false, date }).then((loadedFull) => (
+          loadedFull ? true : optionalScript(`assets/data/v10-shadow-${date}.js`, { live: false, date })
+        )),
+        optionalScript(`assets/data/live-adjust-${date}.js`, { live: true, date }),
+      );
+    }
+    if (manifest.hasContext) {
+      stage1Tasks.push(
+        optionalScript(`assets/data/odds-flow-${date}.js`, { live: true, date }),
+        optionalScript(`assets/data/advice-shadow-${date}.js`, { live: false, date }),
+      );
+    }
+
+    await Promise.all(stage1Tasks);
     if (loadSequence !== meetingLoadSequence) return;
+    const meeting = window.MEETING_REGISTRY?.[date];
+    if (!meeting || meeting.source?.meetingDate !== date) throw new Error("賽日資料不符，已停止載入。");
+
+    if (contextSettled) {
+      await contextPromise;
+      if (loadSequence !== meetingLoadSequence) return;
+    }
+
     state.date = date;
     state.meeting = meeting;
     state.racebook = window.RACEBOOK_REGISTRY?.[date] || null;
@@ -1531,6 +1570,18 @@
     rememberDate(date);
     render();
     if (route.runnerNo) openRunner(route.raceNo, route.runnerNo, route.tab);
+
+    // 階段 2：若大型 context-*.js 仍在背景下載，完成後即時補繪盤口與投注建議
+    if (!contextSettled) {
+      contextPromise.then(() => {
+        if (loadSequence !== meetingLoadSequence || state.date !== date) return;
+        const nextContext = window.MARKET_CONTEXT?.meetingId === meeting.source?.meetingId ? window.MARKET_CONTEXT : null;
+        if (nextContext && nextContext !== state.context) {
+          state.context = nextContext;
+          render();
+        }
+      });
+    }
   }
 
   function rememberDate(date) {
@@ -2010,7 +2061,7 @@
         </div>
       </div>
       <div class="wb-picks">
-        ${picks.map((entry, index) => renderPick(race, entry, index, winMarket)).join("")}
+        ${picks.map((entry, index) => renderPick(race, entry, index, winMarket, cardIndex < 3)).join("")}
       </div>
       ${postStripHtml}
       ${raceAdviceHtml}
@@ -2027,7 +2078,7 @@
     </article>`;
   }
 
-  function renderPick(race, entry, index, winMarket) {
+  function renderPick(race, entry, index, winMarket, eager = true) {
     const no = runnerNumber(entry);
     const v9 = v9For(race.no, no);
     const v10 = v10For(race.no, no);
@@ -2041,7 +2092,7 @@
     else if (flow?.signal === "drift") metaBadges.push("走冷");
     return `<button class="wb-pick" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}" aria-label="查看 ${runnerName(entry)}">
       <span class="wb-pick-rank" aria-hidden="true">${index + 1}</span>
-      <span class="wb-silk-stage">${silkMarkup(entry, race.no, "pick")}</span>
+      <span class="wb-silk-stage">${silkMarkup(entry, race.no, eager ? "pick" : "lazy")}</span>
       <span class="wb-pick-number"><b>${no}</b> 號</span>
       <span class="wb-pick-name">${esc(runnerName(entry))}</span>
       <span class="wb-pick-jockey">${esc(runnerValue(entry, "jockey"))}</span>
@@ -3563,12 +3614,36 @@
     state.view = routeFromHash().view;
     state.raceNo = routeFromHash().raceNo || null;
     state.runnerNo = routeFromHash().runnerNo || null;
-    loadMeeting(initialDate).catch(renderFailure);
-    // loadMeeting already reads the requested import. The index only populates the selector.
-    listImported().catch(() => []).then(records => {
-      state.importedDates = records.map(item => item.date);
-      fillSelect();
-    });
+    const startLoading = () => {
+      loadMeeting(initialDate).catch(renderFailure);
+      // loadMeeting already reads the requested import. The index only populates the selector.
+      listImported().catch(() => []).then(records => {
+        state.importedDates = records.map(item => item.date);
+        fillSelect();
+      });
+    };
+    const isLoginLocked = () => Boolean(
+      document.documentElement?.classList?.contains?.("dhr-locked")
+    );
+    if (!isLoginLocked()) {
+      startLoading();
+    } else {
+      let started = false;
+      let observer = null;
+      const tryStart = () => {
+        if (started || isLoginLocked()) return;
+        started = true;
+        window.removeEventListener?.("dhr-unlocked", tryStart);
+        observer?.disconnect?.();
+        observer = null;
+        startLoading();
+      };
+      window.addEventListener?.("dhr-unlocked", tryStart);
+      if (typeof window.MutationObserver === "function" && document.documentElement) {
+        observer = new window.MutationObserver(tryStart);
+        observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+      }
+    }
   }
 
   window.GuayanWorkbench = Object.freeze({
