@@ -335,15 +335,29 @@
         ? { base: gearItem.base, gearWin: gearItem.gearWin }
         : null;
 
+      const v9Rank = v9.ok ? v9.rankByNo.get(no) ?? null : null;
+      const v10Rank = v10.ok ? v10.rankByNo.get(no) ?? null : null;
+      const rankDelta = (v9Rank != null && v10Rank != null) ? (v10Rank - v9Rank) : null;
+      const consensusState = (v9Rank != null && v10Rank != null)
+        ? (v9Rank === 1 && v10Rank === 1
+          ? "agree_top1"
+          : (v9Rank <= 3 && v10Rank <= 3 ? "agree_top3" : (Math.abs(rankDelta) >= 3 ? "diverge" : "near")))
+        : "single_model";
+      const observedWeight = finite(st?.observedWeight) ? st.observedWeight : null;
+      const observedDims = Number.isInteger(st?.observedDims) ? st.observedDims : 0;
+      const confidence = observedWeight == null ? "低" : (observedWeight >= 80 ? "高" : observedWeight >= 55 ? "中" : "低");
+
       return {
         raceNo: rno,
         horseNo: no,
         name: runnerNameOf(entry),
         entry,
         pV9Raw,
-        v9Rank: v9.ok ? v9.rankByNo.get(no) ?? null : null,
+        v9Rank,
         pV10Raw,
-        v10Rank: v10.ok ? v10.rankByNo.get(no) ?? null : null,
+        v10Rank,
+        rankDelta,
+        consensusState,
         dualConsensus,
         dualDiffPp,
         dualSignedPp,
@@ -351,6 +365,9 @@
         v991Rank: v991.ok ? v991.rankByNo.get(no) ?? null : null,
         pickOrder,
         isHighestPTop3: v991.ok && v991.highestPTop3No === no,
+        observedWeight,
+        observedDims,
+        confidence,
         structuralScore: st?.eligible ? st.score : null,
         structuralRank: st?.eligible ? st.rank : null,
         structural: st,

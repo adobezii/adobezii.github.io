@@ -3536,3 +3536,24 @@ th[aria-sort="descending"] .wb-sort-btn::after {
 [data-theme="dark"] .wb-runner-advice-strip.is-fill {
   color: #fbbf24;
 }
+
+/* === Dual-Core V10.1 Highlight + V9.9.1 Fold + Observation Weight === */
+.wb-table th.wb-v10-th,
+.wb-table td.wb-v10-cell {
+  background: color-mix(in srgb, var(--gy-jade, #1f5c3a) 8%, transparent);
+}
+.wb-table td.wb-v10-cell strong {
+  color: var(--gy-jade, #1f5c3a);
+}
+.wb-v991-fold {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--gy-line, rgba(127, 127, 127, 0.3));
+  background: color-mix(in srgb, var(--gy-paper-2, #f7f4ec) 55%, transparent);
+}
+.wb-v991-fold > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.9rem;
+}

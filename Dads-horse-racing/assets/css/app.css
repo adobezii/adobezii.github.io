@@ -964,3 +964,167 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .heat-pill.fill { border-color: rgba(180, 83, 9, 0.45); background: rgba(180, 83, 9, 0.1); }
 [data-theme="dark"] .classic-tier-badge.is-fill,
 [data-theme="dark"] .classic-race-advice-strip.is-fill { color: #fbbf24; }
+
+/* === Dual-Core V10.1 × V9.0 Classic Workbench Refresh === */
+.prospective-strip {
+  padding: 14px 18px;
+  margin-bottom: 16px;
+}
+.prospective-strip-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.prospective-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dual-kpi {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  background: var(--surface-alt, rgba(127, 127, 127, 0.08));
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.2));
+}
+.dual-kpi.is-v10 {
+  background: color-mix(in srgb, var(--accent, #1f5c3a) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #1f5c3a) 38%, transparent);
+}
+.tag.is-v10-tag {
+  background: color-mix(in srgb, var(--accent, #1f5c3a) 16%, transparent);
+  color: var(--accent, #1f5c3a);
+  border-color: color-mix(in srgb, var(--accent, #1f5c3a) 42%, transparent);
+  font-weight: 700;
+}
+th.dual-v10-th,
+td.dual-v10-cell {
+  background: color-mix(in srgb, var(--accent, #1f5c3a) 7%, transparent);
+}
+.dual-v10-pct {
+  font-size: 1.04em;
+  color: var(--accent, #1f5c3a);
+}
+.dual-badge {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.dual-badge.is-agree {
+  background: color-mix(in srgb, #1b7f4b 15%, transparent);
+  color: #166534;
+}
+.dual-badge.is-top3 {
+  background: color-mix(in srgb, #2563eb 13%, transparent);
+  color: #1d4ed8;
+}
+.dual-badge.is-div {
+  background: color-mix(in srgb, #c2410c 14%, transparent);
+  color: #9a3412;
+}
+.dual-badge.is-neutral {
+  background: rgba(127, 127, 127, 0.12);
+  color: var(--muted, #57534e);
+}
+:root[data-theme="dark"] .dual-badge.is-agree { color: #86efac; }
+:root[data-theme="dark"] .dual-badge.is-top3 { color: #93c5fd; }
+:root[data-theme="dark"] .dual-badge.is-div { color: #fdba74; }
+.obs-prep-cell {
+  white-space: nowrap;
+}
+.prep-chip {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.73rem;
+  background: rgba(127, 127, 127, 0.1);
+}
+.prep-chip.is-green { background: rgba(22, 163, 74, 0.14); color: #166534; }
+.prep-chip.is-amber { background: rgba(217, 119, 6, 0.16); color: #92400e; }
+.prep-chip.is-red { background: rgba(220, 38, 38, 0.16); color: #991b1b; font-weight: 700; }
+:root[data-theme="dark"] .prep-chip.is-green { color: #86efac; }
+:root[data-theme="dark"] .prep-chip.is-amber { color: #fcd34d; }
+:root[data-theme="dark"] .prep-chip.is-red { color: #fca5a5; }
+.dual-view-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.race-signal-summary {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-alt, rgba(127, 127, 127, 0.06));
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.16));
+}
+.race-signal-summary span {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--muted, #57534e);
+}
+.race-signal-summary strong {
+  font-size: 0.88rem;
+}
+.dual-focus-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  margin: 10px 0;
+}
+.dual-focus-col {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.18));
+  background: var(--surface-alt, rgba(127, 127, 127, 0.04));
+}
+.dual-focus-col.is-v10 {
+  border-color: color-mix(in srgb, var(--accent, #1f5c3a) 42%, transparent);
+  background: color-mix(in srgb, var(--accent, #1f5c3a) 7%, transparent);
+}
+.dual-focus-col h4 {
+  margin: 0 0 8px;
+  font-size: 0.92rem;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.gy-v991-fold {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--border, rgba(127, 127, 127, 0.3));
+  background: var(--surface-alt, rgba(127, 127, 127, 0.03));
+}
+.gy-v991-fold > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.88rem;
+}
+.gy-v991-fold-body {
+  margin-top: 8px;
+}
+.probability-track i.v10,
+.probability-legend i.v10 {
+  background: var(--accent, #1f5c3a);
+}
+.dual-overview-panel {
+  margin-bottom: 18px;
+}
+.odds-badge.is-v9-sub {
+  opacity: 0.85;
+}

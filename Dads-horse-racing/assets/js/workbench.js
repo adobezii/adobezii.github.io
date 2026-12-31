@@ -1591,9 +1591,11 @@
       }).join("、")}`
       : "";
     const shadowClean = conf.shadowSummary?.clean || {};
-    const shadowEntries = Object.values(shadowClean);
+    const shadowEntries = Object.entries(shadowClean)
+      .filter(([key, s]) => !/^v10_0_|^v10_trial_v2/i.test(key) && !/^V10\.0|^V10-v2/i.test(String(s?.modelShort || "")))
+      .map(([, s]) => s);
     const shadowText = shadowEntries.length
-      ? `影子模型配對：${shadowEntries.map((s) => `${s.modelShort || s.label} ΔLL ${Number(s.deltaWinLogLoss) >= 0 ? "+" : ""}${Number(s.deltaWinLogLoss).toFixed(4)} (${s.raceCount}場)`).join("；")}`
+      ? `最強影子配對：${shadowEntries.map((s) => `${String(s.modelShort || s.label).replace(/-full$/i, "")} ΔLL ${Number(s.deltaWinLogLoss) >= 0 ? "+" : ""}${Number(s.deltaWinLogLoss).toFixed(4)} (${s.raceCount}場 · Top1 ${(Number(s.top1 || 0) * 100).toFixed(1)}%)`).join("；")}`
       : "";
 
     return `
@@ -1799,26 +1801,27 @@
     const visible = ov.races.filter((r) => {
       if (filter === "dual_agree") return r.isDualAgree;
       if (filter === "dual_div") return r.isDualDivergent;
-      if (filter === "quad_agree") return r.isQuadAgree;
       return true;
     });
     const ag = ov.agreement;
     const summaryPills = [
       ag.dual.eligible ? `雙核一致 ${ag.dual.agree}/${ag.dual.eligible}` : null,
-      ag.tri.eligible ? `三核一致 ${ag.tri.agree}/${ag.tri.eligible}` : null,
-      ag.quad.eligible ? `四核一致 ${ag.quad.agree}/${ag.quad.eligible}` : null,
+      ag.dual.eligible ? `雙核分歧 ${Math.max(0, ag.dual.eligible - ag.dual.agree)}/${ag.dual.eligible}` : null,
     ].filter(Boolean);
     const filterDefs = [
       ["all", `全部 (${ov.races.length})`],
       ["dual_agree", `雙核一致 (${ag.dual.agree})`],
       ["dual_div", `雙核分歧 (${Math.max(0, ag.dual.eligible - ag.dual.agree)})`],
-      ["quad_agree", `四核一致 (${ag.quad.agree})`],
     ];
-    return `<section class="wb-model-overview" aria-label="全日多模型首選概覽">
+    const v10Short = mv.resolveModelShort(state.v10Shadow, "V10.1");
+    const v9Short = mv.resolveModelShort(state.v9, "V9.0");
+    const hasDual = Boolean(state.v9 || state.v10Shadow);
+    const v991Rows = visible.filter((r) => r.v991Pick1);
+    return `<section class="wb-model-overview" aria-label="全日雙核首選概覽">
       <div class="wb-model-overview-head">
         <div>
-          <strong>全日多模型首選概覽</strong>
-          <small class="wb-model-overview-note">顯示模型間一致度（非命中率）；缺模型場次不計入對應分母。</small>
+          <strong>全日雙核首選概覽（${esc(v10Short)} × ${esc(v9Short)}）</strong>
+          <small class="wb-model-overview-note">拉高 ${esc(v10Short)}（最強影子）視覺焦點並對照 ${esc(v9Short)}（正式主力）；一致度非命中率，缺模型場次不計入分母。</small>
         </div>
         <div class="wb-model-overview-stats">
           ${summaryPills.map((txt) => `<span class="wb-model-pill">${esc(txt)}</span>`).join("")}
@@ -1827,45 +1830,41 @@
       <div class="wb-filter-chips" role="group" aria-label="篩選場次一致狀態">
         ${filterDefs.map(([key, label]) => `<button type="button" class="wb-filter-chip${filter === key ? " is-active" : ""}" data-wb-action="overview-filter" data-filter="${key}" aria-pressed="${filter === key}">${esc(label)}</button>`).join("")}
       </div>
-      <div class="wb-table-wrap wb-overview-table-wrap" role="region" aria-label="全日模型首選比較表" tabindex="0">
+      <div class="wb-table-wrap wb-overview-table-wrap" role="region" aria-label="全日雙核首選比較表" tabindex="0">
         <table class="wb-table wb-overview-table">
           <thead><tr>
             <th scope="col">場次</th>
-            <th scope="col">${esc(mv.resolveModelShort(state.v9, "V9.0"))} 首選</th>
-            <th scope="col">${esc(mv.resolveModelShort(state.v10Shadow, "V10.1"))} 首選</th>
-            <th scope="col">V9.9.1 三駒首選</th>
-            <th scope="col">五維結構分首選</th>
-            <th scope="col">狀態</th>
+            <th scope="col" class="wb-v10-th">${esc(v10Short)} 首選（最強影子）</th>
+            <th scope="col">${esc(v9Short)} 首選（正式主力）</th>
+            <th scope="col">雙核狀態</th>
           </tr></thead>
           <tbody>
             ${visible.length ? visible.map((r) => {
-              const v9Txt = r.v9Top1 ? `#${r.v9Top1.no} ${r.v9Top1.name} (${formatPercent(r.v9Top1.pWin)})` : "未提供";
               const v10Txt = r.v10Top1 ? `#${r.v10Top1.no} ${r.v10Top1.name} (${formatPercent(r.v10Top1.pWin)})` : "未提供";
-              const v991Txt = r.v991Pick1
-                ? `#${r.v991Pick1.no} ${r.v991Pick1.name} (${formatPercent(r.v991Pick1.pTop3)})${r.v991Pick1.differsFromHighest ? ` · 最高入三 #${r.v991Pick1.highestNo} ${r.v991Pick1.highestName} (${formatPercent(r.v991Pick1.highestPTop3)})` : ""}`
-                : "未提供";
-              const stTxt = r.structuralTop1 ? `#${r.structuralTop1.no} ${r.structuralTop1.name} (${formatScore(r.structuralTop1.score)})` : "不評分";
-              const badge = r.isQuadAgree
-                ? '<span class="wb-ov-badge is-quad">四核一致</span>'
-                : r.isTriAgree
-                  ? '<span class="wb-ov-badge is-tri">三核一致</span>'
-                  : r.isDualAgree
-                    ? '<span class="wb-ov-badge is-agree">雙核一致</span>'
-                    : r.isDualDivergent
-                      ? '<span class="wb-ov-badge is-div">雙核分歧</span>'
-                      : '<span class="wb-ov-badge is-partial">部分模型</span>';
+              const v9Txt = r.v9Top1 ? `#${r.v9Top1.no} ${r.v9Top1.name} (${formatPercent(r.v9Top1.pWin)})` : "未提供";
+              const badge = r.isDualAgree
+                ? '<span class="wb-ov-badge is-agree">雙核一致</span>'
+                : r.isDualDivergent
+                  ? '<span class="wb-ov-badge is-div">雙核分歧</span>'
+                  : '<span class="wb-ov-badge is-partial">單模型</span>';
               return `<tr>
                 <th scope="row"><button type="button" class="wb-table-link" data-wb-action="open-race" data-race="${r.raceNo}">第 ${r.raceNo} 場</button></th>
-                <td data-label="V9.0 首選">${esc(v9Txt)}</td>
-                <td data-label="V10.1 首選">${esc(v10Txt)}</td>
-                <td data-label="V9.9.1 三駒首選">${esc(v991Txt)}</td>
-                <td data-label="五維結構分首選">${esc(stTxt)}</td>
-                <td data-label="狀態">${badge}</td>
+                <td class="wb-v10-cell" data-label="${esc(v10Short)} 首選"><strong>${esc(v10Txt)}</strong></td>
+                <td data-label="${esc(v9Short)} 首選">${esc(v9Txt)}</td>
+                <td data-label="雙核狀態">${badge}</td>
               </tr>`;
-            }).join("") : `<tr><td colspan="6">此篩選條件下沒有符合的場次。</td></tr>`}
+            }).join("") : `<tr><td colspan="4">此篩選條件下沒有符合的場次。</td></tr>`}
           </tbody>
         </table>
       </div>
+      ${v991Rows.length ? `<details class="wb-v991-fold"${hasDual ? "" : " open"}><summary>展開 V9.9.1 三駒輔助首選對照（折疊 · ${v991Rows.length} 場）</summary>
+        <div class="wb-table-wrap wb-overview-table-wrap" style="margin-top:8px"><table class="wb-table"><thead><tr><th scope="col">場次</th><th scope="col">V9.9.1 三駒首選</th></tr></thead><tbody>
+          ${v991Rows.map((r) => {
+            const v991Txt = `#${r.v991Pick1.no} ${r.v991Pick1.name} (${formatPercent(r.v991Pick1.pTop3)})${r.v991Pick1.differsFromHighest ? ` · 最高入三 #${r.v991Pick1.highestNo} ${r.v991Pick1.highestName} (${formatPercent(r.v991Pick1.highestPTop3)})` : ""}`;
+            return `<tr><th scope="row"><button type="button" class="wb-table-link" data-wb-action="open-race" data-race="${r.raceNo}">第 ${r.raceNo} 場</button></th><td data-label="V9.9.1 三駒首選">${esc(v991Txt)}</td></tr>`;
+          }).join("")}
+        </tbody></table></div>
+      </details>` : ""}
     </section>`;
   }
 
@@ -2300,13 +2299,29 @@
       ? "V9 獨贏率 Base／Gear"
       : `${mvTable?.models?.v9?.label || "V9.0"} 原始勝率`;
     const v10Header = `${mvTable?.models?.v10?.label || v10Label()} 勝率`;
-    const sortTh = (col, label, defaultDir = "descending") => (
-      `<th scope="col" data-type="number"><button type="button" class="wb-sort-btn" data-wb-action="sort-table" data-sort-col="${col}" data-default-dir="${defaultDir}" aria-description="可點擊排序">${esc(label)}</button></th>`
+    const sortTh = (col, label, defaultDir = "descending", extraClass = "") => (
+      `<th scope="col" data-type="number"${extraClass ? ` class="${extraClass}"` : ""}><button type="button" class="wb-sort-btn" data-wb-action="sort-table" data-sort-col="${col}" data-default-dir="${defaultDir}" aria-description="可點擊排序">${esc(label)}</button></th>`
     );
+    const hasDual = Boolean(mvTable?.models?.v10?.ok || mvTable?.models?.v9?.ok);
+    const v991Ok = Boolean(mvTable?.models?.v991?.ok);
+    const v991FoldHtml = v991Ok ? (() => {
+      const picks = mvTable.models.v991.pick || [];
+      const v991List = entries.map((entry) => {
+        const no = runnerNumber(entry);
+        const rm = mvTable.byNo.get(no);
+        return { no, name: runnerName(entry), pTop3: rm?.pTop3 ?? null, pickOrder: rm?.pickOrder ?? null, isHighest: Boolean(rm?.isHighestPTop3) };
+      }).sort((a, b) => ((b.pTop3 ?? -1) - (a.pTop3 ?? -1)) || (a.no - b.no));
+      return `<details class="wb-v991-fold"${hasDual ? "" : " open"}>
+        <summary>展開 V9.9.1 三駒輔助參考（折疊 · 推薦 ${picks.map((n) => `#${n}`).join(" · ")}）</summary>
+        <div class="wb-table-wrap" style="margin-top:8px"><table class="wb-table"><thead><tr><th scope="col">馬匹</th><th scope="col">V9.9.1 入三</th></tr></thead><tbody>
+          ${v991List.map((r) => `<tr><th scope="row">${r.no} 號 · ${esc(r.name)}</th><td>${finite(r.pTop3) ? `${formatPercent(r.pTop3)}${r.pickOrder ? ` <span class="wb-pick-chip">三駒#${r.pickOrder}</span>` : ""}${r.isHighest && r.pickOrder !== 1 ? ' <span class="wb-high-chip">最高</span>' : ""}` : "—"}</td></tr>`).join("")}
+        </tbody></table></div>
+      </details>`;
+    })() : "";
     return `<div class="wb-table-wrap" role="region" aria-labelledby="${captionId}" tabindex="0">
       <div class="wb-sr-only" role="status" data-wb-sort-status></div>
       <table class="wb-table wb-detailed-table">
-      <caption id="${captionId}" class="skip-link">第 ${race.no} 場出賽馬多模型詳細比較表</caption>
+      <caption id="${captionId}" class="skip-link">第 ${race.no} 場出賽馬雙核模型詳細比較表</caption>
       <thead><tr>
         <th scope="col">馬匹</th>
         <th scope="col">比較</th>
@@ -2314,18 +2329,16 @@
         ${sortTh("draw", "檔位", "ascending")}
         ${sortTh("wt", "負磅", "ascending")}
         <th scope="col">配備</th>
+        ${sortTh("v10", v10Header, "descending", "wb-v10-th")}
         ${sortTh("v9", v9Header, "descending")}
-        ${sortTh("v10", v10Header, "descending")}
         ${sortTh("dual", "雙核共識", "descending")}
-        ${sortTh("v991", "V9.9.1 入三", "descending")}
-        ${sortTh("struct", "結構分", "descending")}
+        ${sortTh("obs", "觀測權重", "descending")}
         ${sortTh("odds", "獨贏賠率", "ascending")}
         ${sortTh("rtg", "評分", "descending")}
         <th scope="col">近績</th>
       </tr></thead>
       <tbody>${entries.map((entry) => {
         const no = runnerNumber(entry);
-        const info = modelForRunner(race, entry);
         const rowModel = mvTable?.byNo?.get(no) || null;
         const checked = state.compare.includes(no);
         const v9 = v9For(race.no, no);
@@ -2335,9 +2348,7 @@
         const pV10Raw = rowModel?.pV10Raw ?? v10?.pWin ?? null;
         const dualVal = rowModel?.dualConsensus ?? (finite(pV9Raw) && finite(pV10Raw) ? (pV9Raw + pV10Raw) / 2 : null);
         const diffPp = rowModel?.dualDiffPp ?? (finite(pV9Raw) && finite(pV10Raw) ? Math.abs(pV10Raw - pV9Raw) * 100 : null);
-        const pTop3 = rowModel?.pTop3 ?? info.pTop3 ?? null;
-        const pickOrder = rowModel?.pickOrder ?? (info.picked && info.model.kind === "top3" ? info.rank : null);
-        const structScore = rowModel?.structuralScore ?? (info.model.kind === "ranking" ? info.score : null);
+        const obsWeight = rowModel?.observedWeight ?? rowModel?.structural?.observedWeight ?? null;
         const liveDeltaTxt = finite(rowModel?.liveDeltaPp) && Math.abs(rowModel.liveDeltaPp) >= 0.05
           ? `<small class="wb-live-delta">臨場 ${rowModel.liveDeltaPp >= 0 ? "+" : ""}${rowModel.liveDeltaPp.toFixed(1)}pp</small>`
           : "";
@@ -2345,17 +2356,14 @@
           ? `${esc(pairedWinLabel(entry))}${finite(pV9Raw) ? `<small>原 ${formatPercent(pV9Raw)}</small>` : ""}${liveDeltaTxt}`
           : `${finite(pV9Raw) ? `${formatPercent(pV9Raw)}${rowModel?.v9Rank ? ` <small>#${rowModel.v9Rank}</small>` : ""}` : "—"}${liveDeltaTxt}`;
         const v10CellHtml = finite(pV10Raw)
-          ? `V10 ${formatPercent(pV10Raw)}${rowModel?.v10Rank ? ` <small>#${rowModel.v10Rank}</small>` : ""}`
+          ? `<strong>${formatPercent(pV10Raw)}</strong>${rowModel?.v10Rank ? ` <small>#${rowModel.v10Rank}</small>` : ""}`
           : "—";
         const dualCellHtml = finite(dualVal)
           ? `${formatPercent(dualVal)}${finite(diffPp) ? `<small>差 ${diffPp.toFixed(1)}pp</small>` : ""}`
           : "—";
-        const v991CellHtml = finite(pTop3)
-          ? `${formatPercent(pTop3)}${pickOrder ? ` <span class="wb-pick-chip">三駒#${pickOrder}</span>` : ""}${rowModel?.isHighestPTop3 && pickOrder !== 1 ? ' <span class="wb-high-chip">最高</span>' : ""}`
-          : (info.picked ? `${info.rank} · ${formatScore(info.score)}` : "—");
-        const structCellHtml = finite(structScore)
-          ? `${formatScore(structScore)}${rowModel?.structuralRank ? ` <small>#${rowModel.structuralRank}</small>` : ""}`
-          : (rowModel?.structural && !rowModel.structural.eligible ? '<span class="wb-muted-tag">不評分</span>' : "—");
+        const obsCellHtml = finite(obsWeight)
+          ? `${obsWeight.toFixed(0)}%${rowModel?.confidence ? ` <small>${esc(rowModel.confidence)}</small>` : ""}`
+          : "—";
         const oddsCell = mkt ? `${mkt.odds.toFixed(1)} (${formatPercent(mkt.implied)})` : "—";
         const prep = conditionPrepFor(race.no, no);
         const prepHtml = prep?.hasSwitch
@@ -2376,17 +2384,16 @@
           <td data-col="draw" data-label="檔位" data-sort-key="draw" data-value="${finite(Number(drawVal)) ? Number(drawVal) : ""}">${esc(drawVal ?? "—")}</td>
           <td data-col="wt" data-label="負磅" data-sort-key="wt" data-value="${finite(Number(wtVal)) ? Number(wtVal) : ""}">${esc(wtVal ?? "—")}</td>
           <td data-col="gear" data-label="配備">${esc(gearLabel(entry).text)}${gearLabel(entry).official ? " · 官方" : ""}</td>
+          <td class="wb-v10-cell" data-col="v10" data-label="${esc(v10Header)}" data-sort-key="v10" data-value="${finite(pV10Raw) ? pV10Raw : ""}">${v10CellHtml}</td>
           <td data-col="v9" data-label="${esc(v9Header)}" data-sort-key="v9" data-value="${finite(pV9Raw) ? pV9Raw : ""}">${v9CellHtml}</td>
-          <td data-col="v10" data-label="${esc(v10Header)}" data-sort-key="v10" data-value="${finite(pV10Raw) ? pV10Raw : ""}">${v10CellHtml}</td>
           <td data-col="dual" data-label="雙核共識" data-sort-key="dual" data-value="${finite(dualVal) ? dualVal : ""}">${dualCellHtml}</td>
-          <td data-col="model" data-label="V9.9.1 入三" data-sort-key="v991" data-value="${finite(pTop3) ? pTop3 : ""}">${v991CellHtml}</td>
-          <td data-col="struct" data-label="結構分" data-sort-key="struct" data-value="${finite(structScore) ? structScore : ""}">${structCellHtml}</td>
+          <td data-col="obs" data-label="觀測權重" data-sort-key="obs" data-value="${finite(obsWeight) ? obsWeight : ""}">${obsCellHtml}</td>
           <td data-col="odds" data-label="獨贏賠率" data-sort-key="odds" data-value="${mkt && finite(mkt.odds) ? mkt.odds : ""}">${esc(oddsCell)}</td>
           <td data-col="rtg" data-label="評分" data-sort-key="rtg" data-value="${finite(Number(rtgVal)) ? Number(rtgVal) : ""}">${esc(rtgVal ?? "—")}</td>
           <td data-col="form" data-label="近績">${esc(runnerValue(entry, "form") || "—")}</td>
         </tr>`;
       }).join("")}</tbody>
-    </table></div>`;
+    </table></div>${v991FoldHtml}`;
   }
 
   const quoteClock = new Intl.DateTimeFormat('en-GB', {
@@ -2572,17 +2579,21 @@
     if (!row) return "";
     const { v9, v10, v991 } = mvTable.models;
     const cells = [
-      [`${v9.label} 原始勝率`, finite(row.pV9Raw) ? `${formatPercent(row.pV9Raw)}${row.v9Rank ? `（全場 #${row.v9Rank}）` : ""}` : "未提供"],
-      [`${v10.label} 原始勝率`, finite(row.pV10Raw) ? `${formatPercent(row.pV10Raw)}${row.v10Rank ? `（全場 #${row.v10Rank}）` : ""}` : "未提供"],
+      [`${v10.label} 原始勝率（最強影子）`, finite(row.pV10Raw) ? `${formatPercent(row.pV10Raw)}${row.v10Rank ? `（全場 #${row.v10Rank}）` : ""}` : "未提供"],
+      [`${v9.label} 原始勝率（正式主力）`, finite(row.pV9Raw) ? `${formatPercent(row.pV9Raw)}${row.v9Rank ? `（全場 #${row.v9Rank}）` : ""}` : "未提供"],
       ["雙核共識 / 差值", finite(row.dualConsensus) ? `${formatPercent(row.dualConsensus)}（差 ${row.dualDiffPp.toFixed(1)}pp${row.dualRank ? ` · #${row.dualRank}` : ""}）` : "單模型／未齊備"],
-      [`${v991.label} 入前三率`, finite(row.pTop3) ? `${formatPercent(row.pTop3)}${row.pickOrder ? ` · 三駒 #${row.pickOrder}` : ""}${row.v991Rank ? `（入三 #${row.v991Rank}）` : ""}` : "未提供"],
+      ["觀測權重", finite(row.observedWeight) ? `${row.observedWeight.toFixed(0)}%（覆蓋度${row.confidence || "—"}）` : "未提供"],
     ];
     if (finite(row.livePWin)) {
       cells.push(["臨場調整勝率", `${formatPercent(row.livePWin)}${finite(row.liveDeltaPp) ? `（Δ ${row.liveDeltaPp >= 0 ? "+" : ""}${row.liveDeltaPp.toFixed(1)}pp）` : ""}`]);
     }
+    const v991Fold = finite(row.pTop3)
+      ? `<details class="wb-v991-fold" style="margin-top:10px"><summary>${esc(v991.label)} 輔助入前三（折疊）</summary><p class="wb-panel-note" style="margin-top:6px">入前三 ${formatPercent(row.pTop3)}${row.pickOrder ? ` · 三駒 #${row.pickOrder}` : ""}${row.v991Rank ? `（入三 #${row.v991Rank}）` : ""}</p></details>`
+      : "";
     return `<section class="wb-panel wb-runner-model-card">
-      <h3>多模型評估與全場排名</h3>
+      <h3>雙核模型評估與全場排名</h3>
       <div class="wb-profile-grid">${cells.map(([k, v]) => `<div class="wb-profile-field"><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`).join("")}</div>
+      ${v991Fold}
     </section>`;
   }
 
@@ -2590,23 +2601,18 @@
     const mvTable = raceModelTableFor(race);
     const st = mvTable?.byNo?.get(runnerNumber(entry))?.structural;
     if (!st) return "";
-    return `<section class="wb-panel wb-structural-card">
+    return `<section class="wb-panel wb-obs-card">
       <div class="wb-prep-card-head">
-        <h3>五維結構分明細</h3>
-        <span class="wb-model-pill">${st.eligible ? `${formatScore(st.score)} 分（全場 #${st.rank} · 覆蓋 ${st.observedWeight}%）` : "不評分"}</span>
+        <h3>資料觀測權重摘要</h3>
+        <span class="wb-model-pill">觀測權重 ${st.observedWeight}%（${st.observedDims}/5 項欄位已觀測）</span>
       </div>
-      ${st.eligible ? "" : `<p class="wb-panel-note">${esc(st.ineligibleReason)}</p>`}
-      <div class="wb-struct-dims">
-        ${st.dims.map((d) => `<div class="wb-struct-dim">
-          <div class="wb-struct-dim-head">
-            <span>${esc(d.label)} <small>（權重 ${d.weight}%）</small></span>
-            <strong>${d.subScore != null ? `${formatScore(d.subScore)}` : "缺值"}</strong>
-          </div>
-          <div class="wb-struct-bar"><i style="width:${d.subScore != null ? Math.max(0, Math.min(100, d.subScore)).toFixed(1) : 0}%"></i></div>
-          ${d.note ? `<small class="wb-struct-note">${esc(d.note)}</small>` : ""}
+      <div class="wb-profile-grid">
+        ${st.dims.map((d) => `<div class="wb-profile-field">
+          <span>${esc(d.label)}（權重 ${d.weight}%）</span>
+          <strong>${d.subScore != null ? "已觀測" : "缺值"}</strong>
         </div>`).join("")}
       </div>
-      <p class="wb-panel-note">五維結構分屬可解釋特徵摘要，不是勝率，亦不是深度學習模型特徵歸因。</p>
+      <p class="wb-panel-note">觀測權重僅反映馬簿基礎欄位完整度（缺值不補零），不是勝率，亦不是模型權重。</p>
     </section>`;
   }
 

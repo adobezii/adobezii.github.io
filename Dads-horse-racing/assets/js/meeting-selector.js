@@ -16,7 +16,20 @@
   const byDate = new Map(manifestMeetings.map((m) => [m.date, m]));
   const dates = manifestMeetings.map((m) => m.date);
   const latest = dates[dates.length - 1];
-  const contextKeys = ["POSTRACE_DATA", "MARKET_CONTEXT", "WEATHER_CONTEXT", "HISTORICAL_WEATHER", "MEETING_CONTEXT", "V991_PROSPECTIVE_REGISTRY", "BARRIER_TRIALS_REGISTRY", "V10_SHADOW_REGISTRY"];
+  const contextKeys = [
+    "POSTRACE_DATA",
+    "MARKET_CONTEXT",
+    "WEATHER_CONTEXT",
+    "HISTORICAL_WEATHER",
+    "MEETING_CONTEXT",
+    "V991_PROSPECTIVE_REGISTRY",
+    "BARRIER_TRIALS_REGISTRY",
+    "V10_SHADOW_REGISTRY",
+    "CONDITION_PREP_REGISTRY",
+    "OFFICIAL_GEAR_REGISTRY",
+    "LIVE_ADJUST_REGISTRY",
+    "ODDS_FLOW_REGISTRY",
+  ];
   let activeDate = null, navigating = false;
 
   function requestedDate() {
@@ -102,6 +115,12 @@
         try {
           await loadScript(`assets/data/context-${date}.js`);
         } catch { /* Optional local odds/weather context for this meeting. */ }
+        try {
+          await loadScript(`assets/data/live-adjust-${date}.js`);
+        } catch { /* Optional raceday live-adjust overlay. */ }
+        try {
+          await loadScript(`assets/data/odds-flow-${date}.js`);
+        } catch { /* Optional raceday odds-flow overlay. */ }
       }
       if (meta.hasSheet !== false) {
         try {
@@ -112,7 +131,7 @@
         try {
           await loadScript(`assets/data/v8-prospective-${date}.js`);
         } catch {
-          /* Optional V8 causal research overlay; UI falls back to V7 or fails closed. */
+          /* Optional V9.0 causal champion overlay; UI falls back gracefully. */
         }
         try {
           await loadScript(`assets/data/v10-full-shadow-${date}.js`);
@@ -127,18 +146,21 @@
           /* Optional per-meeting official barrier trials detail asset. */
         }
       }
+      try {
+        await loadScript(`assets/data/condition-prep-${date}.js`);
+      } catch {
+        /* Optional per-meeting condition-prep readiness overlay. */
+      }
+      try {
+        await loadScript(`assets/data/official-gear-${date}.js`);
+      } catch {
+        /* Optional per-meeting official gear changes overlay. */
+      }
       if (meta.hasV991Prospective) {
         try {
           await loadScript(`assets/data/v991-prospective-${date}.js`);
         } catch {
-          /* Optional V9.9.1 pre-odds top-three research overlay; UI falls back or fails closed. */
-        }
-      }
-      if (meta.hasV7Prospective) {
-        try {
-          await loadScript(`assets/data/v7-prospective-${date}.js`);
-        } catch {
-          /* The UI must fail closed with the artifact missing. */
+          /* Optional V9.9.1 pre-odds top-three research overlay; folded in UI by default. */
         }
       }
       window.SHEET_DATA = window.SHEET_REGISTRY?.[date]?.meetingDate === date
