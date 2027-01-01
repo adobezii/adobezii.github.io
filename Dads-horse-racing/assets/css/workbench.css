@@ -2522,6 +2522,71 @@ html {
   background: var(--wb-surface);
 }
 
+.wb-observation-strip.is-embedded {
+  margin: 8px 0 0;
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px dashed var(--wb-line-soft);
+  border-radius: 0;
+  background: transparent;
+}
+
+.wb-inline-focus-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--wb-green) 26%, var(--wb-line));
+  background: color-mix(in srgb, var(--wb-green-soft) 55%, var(--wb-surface));
+}
+
+.wb-inline-focus-label {
+  font-size: 0.78rem;
+  color: var(--wb-green);
+  white-space: nowrap;
+}
+
+.wb-inline-focus-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-inline-focus-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--wb-line);
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+
+.wb-inline-focus-chip:hover { border-color: var(--wb-green); }
+.wb-inline-focus-chip span { color: var(--wb-muted); font-variant-numeric: tabular-nums; }
+.wb-inline-focus-chip small { color: var(--wb-green); font-weight: 700; font-variant-numeric: tabular-nums; }
+
+.wb-radar-details {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--wb-line);
+  background: var(--wb-surface-soft);
+  font-size: 0.8rem;
+}
+
+.wb-radar-details summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--wb-ink-soft);
+}
+
 .wb-focus-head:only-child {
   margin-bottom: 0;
 }

@@ -1686,7 +1686,7 @@
         </div>
         ${itemsHtml}
         ${renderClassicSnapshotPreview(plan)}
-        ${watch.length ? `<details class="advice-watch-details"><summary>觀察／避險候補（HK$0 · 共 ${watch.length} 組）</summary>
+        ${watch.length ? `<details class="advice-watch-details"><summary>待核驗／避險候補（HK$0 · 共 ${watch.length} 組）</summary>
           <ul>${watch.map((w) => `<li>R${String(w.raceNo).padStart(2, "0")} [${esc(w.poolLabel)}] ${esc(w.selectionText)} · ${esc(w.reasons.join(" · "))}</li>`).join("")}</ul></details>` : ""}
       </div>
     </section>`;
@@ -1821,7 +1821,7 @@
       <button type="button" class="ghost-btn" data-action="copy-advice-summary">複製本場策略摘要</button></div>
       ${tabsHtml}<div class="advice-pick-list">${cards || "此篩選下沒有正式注項"}</div>
       ${!items.length ? renderClassicSnapshotPreview(plan, race.no) : ""}
-      ${pending.length ? `<details class="advice-watch-details"><summary>觀察／避險候補（HK$0 · ${pending.length} 組）${pending.some(w => w.adviceTier === "fill") ? '<span class="classic-tier-badge is-fill">補位觀察 $0</span>' : ""}</summary>
+      ${pending.length ? `<details class="advice-watch-details"><summary>待核驗／避險候補（HK$0 · ${pending.length} 組）${pending.some(w => w.adviceTier === "fill") ? '<span class="classic-tier-badge is-fill">補位觀察 $0</span>' : ""}</summary>
         <ul>${pending.map(w => `<li>${esc(w.poolLabel)} ${esc(w.selectionText)} · ${esc(w.reasons.join(" · "))}</li>`).join("")}</ul></details>` : ""}
       </div></section>`;
   }

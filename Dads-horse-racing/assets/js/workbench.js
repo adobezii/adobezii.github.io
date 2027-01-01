@@ -863,7 +863,7 @@
     if (plan.fillItemCount) watchParts.push(`${plan.fillItemCount} 組補位觀察 $0`);
     const watchHtml = watchList.length ? `
       <details class="wb-advice-watchlist">
-        <summary>觀察／避險候補（$0 預算 · 共 ${watchList.length} 筆${watchParts.length ? `：${watchParts.join("、")}` : ""}）</summary>
+        <summary>待核驗／避險候補（$0 預算 · 共 ${watchList.length} 筆${watchParts.length ? `：${watchParts.join("、")}` : ""}）</summary>
         <div class="wb-advice-wl-grid">${watchList.map((w) => {
           const note = w.adviceTier === "fill" ? `補位觀察 $0 · ${formatSignedEv(w.ev)}` : w.oddsCapped
             ? `🎯 >${cal.qinMaxOdds ?? 6.5}x 不追高 · ${finite(w.odds) ? `${w.odds.toFixed(1)}x` : "—"} · ${finite(w.ev) ? `EV +${(w.ev * 100).toFixed(1)}%` : "改看位置Q"}`
@@ -927,9 +927,11 @@
           ${hasSettled ? `<div class="wb-advice-kpi is-settled"><span>賽後模擬實績（中 ${ss.wonCount}/${ss.settledCount} 注）</span><strong class="${ss.netProfitHkd >= 0 ? "is-pos" : "is-neg"}">派彩 $${ss.settledReturnHkd} · ${ss.netProfitHkd >= 0 ? "+" : ""}$${ss.netProfitHkd}（ROI ${ss.roiPct >= 0 ? "+" : ""}${ss.roiPct}%）</strong></div>` : ""}
         </div>
         ${skipRaces.length ? `<div class="wb-advice-skip-strip"><strong>觀望／棄場（${skipRaces.length} 場）：</strong><span>${esc(skipRaces.join("、"))}（無達標正 EV 馬，不強行下單）</span></div>` : ""}
+        ${renderInlineFocusBar(plan)}
         ${bodyHtml}
         ${renderSnapshotPreviewPanel(plan, filter)}
         ${watchHtml}
+        ${renderObservationRadar(plan)}
         ${renderShadowDiagnostics(plan)}
         <p class="wb-advice-disclaimer" role="note">※ 聲明：此面板為研究模擬與自訂預算分配工具；2,543 場歷史校準回測尚未證明穩定正報酬（kelly.js 維持凍結零異動），不構成保證盈利或投注勸誘。</p>
       </section>`;
@@ -969,6 +971,43 @@
       </section>`;
   }
 
+  function renderInlineFocusBar(plan) {
+    const focus = computeFocusRunners({ plan });
+    if (!focus.length) return "";
+    return `<div class="wb-inline-focus-bar" role="region" aria-label="正式達標重點馬速覽">
+      <strong class="wb-inline-focus-label">核心達標速覽（${focus.length} 匹）</strong>
+      <div class="wb-inline-focus-chips">${focus.map((item) => `
+        <button class="wb-inline-focus-chip" type="button" data-wb-action="open-runner" data-race="${item.raceNo}" data-no="${item.horseNo}">
+          <span>R${item.raceNo} #${item.horseNo}</span>
+          <strong>${esc(item.name)}</strong>
+          <small>${esc(item.reasons[0] || "")}${item.odds ? ` · ${item.odds.toFixed(1)}x` : ""}</small>
+        </button>`).join("")}</div>
+    </div>`;
+  }
+
+  function renderObservationRadar(plan = null) {
+    const focus = plan ? computeFocusRunners({ plan }) : [];
+    const exclude = new Set(focus.map((item) => `${item.raceNo}-${item.horseNo}`));
+    const observations = computeObservationRunners({ exclude });
+    if (!observations.length) return "";
+    const previewNames = observations.slice(0, 3).map((item) => `R${String(item.raceNo).padStart(2, "0")} #${item.horseNo}${item.name}`).join("、");
+    const more = observations.length > 3 ? ` 等` : "";
+    return `<details class="wb-radar-details" aria-label="場邊異動雷達（不計注碼）">
+      <summary>場邊異動雷達 · 不計注碼（${observations.length} 匹：${esc(previewNames)}${more} · 落飛／雙核分歧／初戴配備／體重警示）</summary>
+      <div class="wb-observation-strip is-embedded">
+        <p class="wb-advice-sub">僅追蹤盤面落飛、V10.1×V9.0 首選分歧、初戴關鍵配備或體重異動之賽前情報，未經正 EV 門檻篩選，絕不影響正式注碼。</p>
+        <div class="wb-focus-items">
+          ${observations.map((item) => `
+            <button class="wb-focus-chip" type="button" data-wb-action="open-runner" data-race="${item.raceNo}" data-no="${item.horseNo}">
+              <span class="wb-focus-race">R${item.raceNo} · ${item.horseNo}號 · <b>異動</b>${item.resultTag ? ` · <b>${esc(item.resultTag)}</b>` : ""}</span>
+              <strong>${esc(item.name)}</strong>
+              <span class="wb-focus-reason">${esc(item.reasons.join(" · "))}</span>
+            </button>`).join("")}
+        </div>
+      </div>
+    </details>`;
+  }
+
   function renderFocusStrip(plan = computeBettingAdvice()) {
     const focus = computeFocusRunners({ plan });
     const exclude = new Set(focus.map((item) => `${item.raceNo}-${item.horseNo}`));
@@ -980,7 +1019,7 @@
     else if (summaries?.some(r => r.hasMarketQuotes)) status = "暫無達標馬";
     else if (window.GuayanBettingAdvice?.hasUnmodelledQuotes?.(state, summaries)) status = "校準資料不足";
     return renderFocusGroup("今日焦點訊號", status, focus, true)
-      + (observations.length ? renderFocusGroup("觀察訊號", "僅供參考，不影響注碼", observations, false) : "");
+      + (observations.length ? renderFocusGroup("場邊異動雷達", "落飛 · 雙核分歧 · 初戴配備 · 不影響注碼", observations, false) : "");
   }
 
   function marketWinMapForRace(raceNo, advicePlan) {
@@ -2015,8 +2054,7 @@
       ${renderModelOverviewPanel()}
       ${(() => {
         const advicePlan = computeBettingAdvice();
-        return `${renderFocusStrip(advicePlan)}
-      ${renderBettingAdvicePanel(advicePlan)}
+        return `${advicePlan ? renderBettingAdvicePanel(advicePlan) : renderObservationRadar(null)}
       ${renderV102Diagnostics()}
       ${hasSilks ? "" : `<div class="wb-notice wb-notice-gold"><span aria-hidden="true">ⓘ</span><span><strong>尚未包含綵衣及分段往績。</strong> 可按「取得／匯入馬簿」加入此賽日的 PDF；現有模型三駒保持不變。</span></div>`}
       <section class="wb-race-grid" aria-label="${esc(date)} 全日賽事">

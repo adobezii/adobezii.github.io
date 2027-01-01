@@ -3291,7 +3291,7 @@
     const watch = (plan.watchlist || []).filter(w => w.adviceTier !== "fill" && !w.isPlayableFill);
     if (watch.length) {
       lines.push("");
-      lines.push(`觀察／避險候補（$0 預算，共 ${watch.length} 組）：`);
+      lines.push(`待核驗／避險候補（$0 預算，共 ${watch.length} 組）：`);
       for (const w of watch.slice(0, 6)) {
         const tag = w.oddsCapped ? ` >${cal.qinMaxOdds ?? 6.5}x不追高 @${finite(w.odds) ? w.odds.toFixed(1) : "—"}` : (w.driftGuarded ? " 急冷避險" : "");
         lines.push(`  · R${String(w.raceNo).padStart(2, "0")} [${w.poolLabel}] ${w.selectionText} (${(w.pModel * 100).toFixed(1)}%${tag})`);
