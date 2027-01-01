@@ -695,7 +695,7 @@
             <span class="wb-advice-pool is-${it.pool.toLowerCase()}">${esc(it.poolLabel)}</span>
             <span class="wb-advice-preview-main">
               <strong>${esc(it.selectionText)}</strong> <span class="wb-preview-badge">快照預覽</span>${prepTag}
-              <small>快照 ${esc(snapTxt)} · ${finite(it.odds) ? `${it.odds.toFixed(1)}x` : "—"} · 校準 ${(it.pModel * 100).toFixed(1)}%${beTxt} · ${finite(it.ev) ? `真實 ${formatSignedEv(it.ev)}` : "—"}${finite(it.devigEdge) ? ` · 去水 ${formatSignedEv(it.devigEdge)}` : ""}</small>
+              <small>快照 ${esc(snapTxt)} · ${finite(it.odds) ? `${it.odds.toFixed(1)}x` : "—"} · 校準 ${(it.pModel * 100).toFixed(1)}%${beTxt} · ${finite(it.ev) ? `真實 ${formatSignedEv(it.ev)}` : "—"}${finite(it.devigEdge) ? ` · 去水 ${it.devigEdge >= 0 ? "+" : ""}${(it.devigEdge * 100).toFixed(1)}%` : ""}</small>
             </span>
             <span class="wb-advice-preview-stake">參考 HK$${it.stakeHkd}</span>
           </div>`;
@@ -2990,7 +2990,7 @@
       ? (advicePlan?.snapshotPreview?.items || []).filter((it) => Number(it.raceNo) === Number(race.no) && (it.horses || []).includes(Number(no)))
       : [];
     const previewRunnerHtml = previewRunnerItems.length
-      ? `<div class="wb-runner-advice-strip is-preview" role="region" aria-label="單駒最新快照預覽（唯讀參考）"><strong>最新快照基準預覽（唯讀 · 快照 ${esc(formatSnapshotHkTime(advicePlan?.snapshotPreview?.raceSnapshotAt?.[race.no]))}，非即時下單價）</strong><span>${esc(previewRunnerItems.map((it) => `${it.poolLabel} @${finite(it.odds) ? it.odds.toFixed(1) : "—"}x · 校準 ${(it.pModel * 100).toFixed(1)}% · EV ${formatSignedEv(it.ev)}（參考 HK$${it.stakeHkd}）`).join(" ｜ "))}</span></div>`
+      ? `<div class="wb-runner-advice-strip is-preview" role="region" aria-label="單駒最新快照預覽（唯讀參考）"><strong>最新快照基準預覽（唯讀 · 快照 ${esc(formatSnapshotHkTime(advicePlan?.snapshotPreview?.raceSnapshotAt?.[race.no]))}，非即時下單價）</strong><span>${esc(previewRunnerItems.map((it) => `${it.poolLabel} @${finite(it.odds) ? it.odds.toFixed(1) : "—"}x · 校準 ${(it.pModel * 100).toFixed(1)}% · ${formatSignedEv(it.ev)}（參考 HK$${it.stakeHkd}）`).join(" ｜ "))}</span></div>`
       : "";
     const liveHtml = runnerAdviceHtml + previewRunnerHtml + quoteNoticeHtml(advicePlan?.raceSummaries.find(r => r.raceNo === race.no)?.quoteFreshness?.notice);
     const liveSlot = adviceOnly && runnerDialog.querySelector("[data-runner-advice]");

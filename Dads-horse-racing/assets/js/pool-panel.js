@@ -59,9 +59,14 @@
       const available = pools.filter(([, pool]) => ["available", "partial"].includes(pool.status)).length;
       const coverage = pools.map(([poolKey, pool]) =>
         `${esc(labels[poolKey] || poolKey)} ${esc(statuses[pool.status] || pool.status || "—")} ${finite(pool.count) ? `${pool.count}/${finite(pool.expected) ? pool.expected : "?"}` : "—"} · 報價 ${clock(pool.asOf)} · 收取 ${clock(pool.receivedAt)}`).join("　");
+      const modelLabel = current.modelVersion
+        ? (globalThis.GuayanModelView?.resolveModelShort
+          ? globalThis.GuayanModelView.resolveModelShort({ modelVersion: current.modelVersion }, current.modelVersion)
+          : (/^Hybrid67_V8GroupRoute_33_GBDTv81/i.test(current.modelVersion) ? "V9.0" : current.modelVersion))
+        : "";
       return `<div class="pool-panel-point">
         <div class="pool-panel-point-head"><strong>${esc(mark === "live" ? "即時" : `T-${mark}`)}</strong><span>${available}/${pools.length || "?"} 池</span></div>
-        <small>開跑 ${clock(current.eventAt)} · 截止 ${clock(current.cutoff)} · ${current.eligible && !current.exploratory ? "已鎖定" : "探索"}${current.modelVersion ? ` · ${esc(current.modelVersion)}` : ""}</small>
+        <small>開跑 ${clock(current.eventAt)} · 截止 ${clock(current.cutoff)} · ${current.eligible && !current.exploratory ? "已鎖定" : "探索"}${modelLabel ? ` · ${esc(modelLabel)}` : ""}</small>
         <p>${coverage || "—"}</p>${supportHtml(current)}${current.modelReason ? `<small>${esc(current.modelReason)}</small>` : ""}
         ${relationHtml(current)}
       </div>`;
