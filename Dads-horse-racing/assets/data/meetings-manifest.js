@@ -95,7 +95,8 @@ window.MEETINGS_MANIFEST = {
       "hasV8Prospective": true,
       "hasV991Prospective": true,
       "hasOfficialGear": true,
-      "hasBarrierTrials": true
+      "hasBarrierTrials": true,
+      "hasMarketLatest": true
     },
     {
       "date": "2026-12-23",
@@ -113,7 +114,8 @@ window.MEETINGS_MANIFEST = {
       "hasV8Prospective": true,
       "hasV991Prospective": true,
       "hasOfficialGear": true,
-      "hasBarrierTrials": true
+      "hasBarrierTrials": true,
+      "hasMarketLatest": true
     },
     {
       "date": "2026-12-26",
@@ -131,7 +133,8 @@ window.MEETINGS_MANIFEST = {
       "hasV8Prospective": true,
       "hasV991Prospective": true,
       "hasOfficialGear": false,
-      "hasBarrierTrials": true
+      "hasBarrierTrials": true,
+      "hasMarketLatest": true
     },
     {
       "date": "2026-12-29",
@@ -149,7 +152,8 @@ window.MEETINGS_MANIFEST = {
       "hasV8Prospective": true,
       "hasV991Prospective": true,
       "hasOfficialGear": true,
-      "hasBarrierTrials": true
+      "hasBarrierTrials": true,
+      "hasMarketLatest": true
     },
     {
       "date": "2027-01-01",
@@ -167,7 +171,8 @@ window.MEETINGS_MANIFEST = {
       "hasV8Prospective": true,
       "hasV991Prospective": true,
       "hasOfficialGear": true,
-      "hasBarrierTrials": true
+      "hasBarrierTrials": true,
+      "hasMarketLatest": true
     }
   ]
 };
