@@ -1465,7 +1465,47 @@
   // The classic selector loads the card, V9, V9.9.1 and context. Resolve only
   // the additional packaged overlays used by the workbench, never another day.
   let adviceReady = false;
-  const scheduleAdvice = window.GuayanBettingAdvice?.createAdviceRefresh?.(window, refreshSavedAdvice);
+  let classicMarketReloadPromise = null, classicMarketReloadCounter = 0;
+  function loadFreshClassicMarketScript(src) {
+    return new Promise((resolve) => {
+      let script;
+      try {
+        script = document.createElement("script");
+        script.src = src;
+        script.async = true;
+        script.onload = () => { script.remove?.(); resolve(true); };
+        script.onerror = () => { script.remove?.(); resolve(false); };
+        document.head.appendChild(script);
+      } catch (_) {
+        script?.remove?.();
+        resolve(false);
+      }
+    });
+  }
+  function reloadClassicMarketAssets(date) {
+    if (classicMarketReloadPromise) return classicMarketReloadPromise;
+    const stamp = `${Date.now()}-${++classicMarketReloadCounter}`;
+    const targets = [
+      `assets/data/context-${date}.js?live=${stamp}`,
+      `assets/data/odds-flow-${date}.js?live=${stamp}`,
+      `assets/data/live-adjust-${date}.js?live=${stamp}`,
+    ];
+    classicMarketReloadPromise = Promise.all(targets.map(loadFreshClassicMarketScript))
+      .then((results) => results.some(Boolean) && window.MeetingSelector?.requestedDate?.() === date)
+      .catch(() => false)
+      .finally(() => { classicMarketReloadPromise = null; });
+    return classicMarketReloadPromise;
+  }
+  async function refreshLiveSavedAdvice() {
+    if (adviceReady && window.MeetingSelector?.requestedDate?.() === meetingDate) {
+      await reloadClassicMarketAssets(meetingDate);
+    }
+    refreshSavedAdvice();
+  }
+  const liveAssetRefresh = typeof location !== "undefined" && /^https?:$/.test(location.protocol);
+  const scheduleAdvice = window.GuayanBettingAdvice?.createAdviceRefresh?.(window, liveAssetRefresh ? refreshLiveSavedAdvice : refreshSavedAdvice, liveAssetRefresh
+    ? { retryMs: 15000, enabled: () => adviceReady && window.MeetingSelector?.requestedDate?.() === meetingDate }
+    : undefined);
   async function loadAdviceOverlays() {
     const meta = window.MeetingSelector?.getMeeting?.(meetingDate);
     if (!meta?.hasV8Prospective || !window.GuayanBettingAdvice ||

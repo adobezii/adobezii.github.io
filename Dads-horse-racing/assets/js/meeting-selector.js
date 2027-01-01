@@ -179,7 +179,7 @@
         selector.value = date;
         selector.addEventListener("change", (event) => select(event.target.value));
       }
-      await loadScript("assets/js/app.js?v=d2ed31094e");
+      await loadScript("assets/js/app.js?v=b6d85df6c5");
     } catch (error) {
       document.getElementById("live-status").textContent = error.message;
       const app = document.getElementById("app");

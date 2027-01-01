@@ -82,6 +82,7 @@
     seasonCQplEce: 0.00105,
   });
   const CALIBRATION_V1 = CALIBRATION_V2;
+  const LIVE_MARKET_REFRESH_RETRY_MS = 15000;
 
   // Independent research parameters: never inherit cal-v2's pair thresholds.
   const CALIBRATION_V3 = Object.freeze({
@@ -355,6 +356,27 @@
     return out;
   }
 
+  // Absence of a live pair price is not proof that the pool has not opened.
+  // Keep the reason factual so a stale/deployed snapshot is never labelled 待開盤.
+  function pendingPairQuoteState(pool, quoteFreshness) {
+    if (quoteFreshness?.closed) return "closed";
+    const stats = quoteFreshness?.pools?.[pool];
+    if (stats?.accepted > 0) return "missing_pair";
+    if (stats?.stale > 0) return "stale";
+    if (stats?.unavailable > 0 || stats?.invalidTime > 0) return "unavailable";
+    if (stats?.future > 0) return "updating";
+    const sibling = quoteFreshness?.pools?.[pool === "QIN" ? "QPL" : "QIN"];
+    if (sibling && Object.values(sibling).some(count => count > 0)) return "missing_pair";
+    return "unquoted";
+  }
+
+  function pendingPairReason(poolLabel, state) {
+    if (state === "stale") return `即時${poolLabel}賠率已過期（$0 觀察，更新中）`;
+    if (state === "missing_pair") return `即時${poolLabel}賠率暫缺（$0 觀察，更新中）`;
+    if (state === "unavailable" || state === "updating") return `即時${poolLabel}賠率暫不可用（$0 觀察，更新中）`;
+    return `尚未取得即時${poolLabel}賠率（$0 觀察，待更新）`;
+  }
+
   /**
    * 精算 Harville 連贏機率 P({a, b} = Top-2)，直接由已收縮（α=0.40）之 calWinMap 計算，
    * 修正舊版連贏繞過市場收縮造成虛高 EV 的偏差（A+B 114,484 配對 ECE 降 3.8 倍）。
@@ -612,10 +634,11 @@
     return `報價時效：只採用 ${limit} 秒內報價${issues.length ? `；已排除：${issues.join("、")}` : ""}。`;
   }
 
-  // One deadline per page, not a polling interval. Only a new live plan can
-  // arm the next timer; frozen decisions and already closed books never do.
-  function createAdviceRefresh(win, refresh) {
+  // One deadline per page. Live pages can opt into a bounded retry after a
+  // stale/missing asset; frozen decisions and closed books never arm a timer.
+  function createAdviceRefresh(win, refresh, options = {}) {
     const doc = win.document;
+    const retryMs = finite(Number(options.retryMs)) && Number(options.retryMs) > 0 ? Number(options.retryMs) : 0;
     let timer = null, deadline = null, lastFired = -Infinity;
     function cancel() {
       if (timer !== null) win.clearTimeout(timer);
@@ -630,6 +653,7 @@
     win.addEventListener?.("pagehide", cancel);
     return function schedule(plan) {
       const times = plan?.raceSummaries?.map(r => r.quoteFreshness?.nextReviewAtMs).filter(finite) || [];
+      if (retryMs && options.enabled?.() !== false && finite(plan?.liveRefreshAtMs)) times.push(plan.liveRefreshAtMs);
       const next = Math.min(...times);
       if (next === deadline) return;
       cancel();
@@ -669,6 +693,8 @@
     const report = {
       decisionAt, maxAgeSeconds, invalidDecision: Number(cutoff === null),
       stale: 0, invalidTime: 0, future: 0, unavailable: 0, accepted: 0,
+      pools: Object.fromEntries(["WIN", "PLA", "QIN", "QPL"].map(pool => [pool,
+        { accepted: 0, stale: 0, invalidTime: 0, future: 0, unavailable: 0 }])),
     };
     const latest = new Map();
     const seen = new Set();
@@ -689,6 +715,7 @@
       }
       if (clocks.some(t => t !== null && t > cutoff)) {
         report.future++;
+        report.pools[snap.pool].future++;
         continue;
       }
       const event = adviceInstant(snap.eventAt);
@@ -711,9 +738,14 @@
     const open = cutoff !== null && start !== null && cutoff < start;
     const snapshots = [];
     for (const { snap, reason, oldest } of latest.values()) {
-      if (reason) report[reason]++;
+      const poolReport = report.pools[snap.pool];
+      if (reason) {
+        report[reason]++;
+        poolReport[reason]++;
+      }
       else if (open) {
         snapshots.push(snap);
+        poolReport.accepted++;
         expireAt(oldest + maxAge + 1n);
       }
     }
@@ -1887,7 +1919,8 @@
                 });
               }
             } else {
-              qinWatchCands.push({
+              const pendingQuoteState = pendingPairQuoteState("QIN", quoteFreshness);
+              if (pendingQuoteState !== "closed") qinWatchCands.push({
                 id: `R${rno}-QIN-${a}-${b}`,
                 raceNo: rno,
                 pool: "QIN",
@@ -1901,9 +1934,10 @@
                 edge: pQinCal,
                 tier: 0,
                 resonant: true,
-                reasons: ["V10×V9.9.1 ★共振", `校準連贏 ${(pQinCal * 100).toFixed(1)}%`, "尚無即時連贏賠率（觀察候補 $0）"],
+                reasons: ["V10×V9.9.1 ★共振", `校準連贏 ${(pQinCal * 100).toFixed(1)}%`, pendingPairReason("連贏", pendingQuoteState)],
                 isWatchlist: true,
                 pendingOddsVerify: true,
+                pendingQuoteState,
               });
             }
           }
@@ -1978,7 +2012,8 @@
                 });
               }
             } else {
-              qplWatchCands.push({
+              const pendingQuoteState = pendingPairQuoteState("QPL", quoteFreshness);
+              if (pendingQuoteState !== "closed") qplWatchCands.push({
                 id: `R${rno}-QPL-${a}-${b}`,
                 raceNo: rno,
                 pool: "QPL",
@@ -1992,9 +2027,10 @@
                 edge: pQpl,
                 tier: 0,
                 resonant: true,
-                reasons: ["V10×V9.9.1 ★共振", `Harville 位置Q ${(pQpl * 100).toFixed(1)}%`, "尚無即時位置Q賠率（觀察候補 $0）"],
+                reasons: ["V10×V9.9.1 ★共振", `Harville 位置Q ${(pQpl * 100).toFixed(1)}%`, pendingPairReason("位置Q", pendingQuoteState)],
                 isWatchlist: true,
                 pendingOddsVerify: true,
+                pendingQuoteState,
               });
             }
           }
@@ -2063,6 +2099,13 @@
       }
     }
 
+    const liveClockMs = typeof decision === "string" ? Date.parse(decision) : NaN;
+    const liveHkDate = finite(liveClockMs) ? new Date(liveClockMs + 8 * 3600000).toISOString().slice(0, 10) : null;
+    const liveWallClock = !isLegacyV2 && input.decisionAt === undefined &&
+      (input.date || meeting?.source?.meetingDate) === liveHkDate;
+    const liveQuoteStalled = raceSummaries.some(({ quoteFreshness: q }) => q && !q.closed && !q.unknownStart &&
+      (q.stale > 0 || q.unavailable > 0 || q.invalidTime > 0 || q.future > 0));
+
     return {
       schemaVersion: "guayan-betting-advice-v2",
       calibration: activeCal,
@@ -2081,6 +2124,7 @@
         coreItemCount: items.length,
         fillItemCount: fillRaceCount,
         quoteNotice: quoteNotice(raceSummaries.map(r => r.quoteFreshness).filter(Boolean)),
+        ...(liveWallClock && liveQuoteStalled ? { liveRefreshAtMs: liveClockMs + LIVE_MARKET_REFRESH_RETRY_MS } : {}),
       }),
     };
   }

@@ -572,25 +572,79 @@
     } catch (_) {}
   }
 
-  let scheduleAdvice;
+  let scheduleAdvice, liveMarketReloadPromise = null, liveMarketReloadCounter = 0;
+  function loadFreshMarketScript(src) {
+    return new Promise((resolve) => {
+      let script;
+      try {
+        script = document.createElement("script");
+        script.src = src;
+        script.async = true;
+        script.onload = () => { script.remove?.(); resolve(true); };
+        script.onerror = () => { script.remove?.(); resolve(false); };
+        document.head.appendChild(script);
+      } catch (_) {
+        script?.remove?.();
+        resolve(false);
+      }
+    });
+  }
+  function reloadLiveMarketAssets(date, sequence) {
+    if (liveMarketReloadPromise) return liveMarketReloadPromise;
+    const stamp = `${Date.now()}-${++liveMarketReloadCounter}`;
+    const targets = {
+      context: `assets/data/context-${date}.js?live=${stamp}`,
+      oddsFlow: `assets/data/odds-flow-${date}.js?live=${stamp}`,
+      liveAdjust: `assets/data/live-adjust-${date}.js?live=${stamp}`,
+    };
+    liveMarketReloadPromise = Promise.all(Object.entries(targets).map(async ([key, src]) => [key, await loadFreshMarketScript(src)]))
+      .then((results) => {
+        if (sequence !== meetingLoadSequence || state.date !== date || state.sourceKind !== "packaged") return false;
+        const loaded = Object.fromEntries(results);
+        let applied = false;
+        const expectedId = state.meeting?.source?.meetingId;
+        if (loaded.context && window.MARKET_CONTEXT?.meetingId === expectedId) {
+          state.context = window.MARKET_CONTEXT;
+          applied = true;
+        }
+        const nextFlow = window.ODDS_FLOW_REGISTRY?.[date];
+        if (loaded.oddsFlow && nextFlow) { state.oddsFlow = nextFlow; applied = true; }
+        const nextAdjust = window.LIVE_ADJUST_REGISTRY?.[date];
+        if (loaded.liveAdjust && nextAdjust) { state.liveAdjust = nextAdjust; applied = true; }
+        return applied;
+      })
+      .catch(() => false)
+      .finally(() => { liveMarketReloadPromise = null; });
+    return liveMarketReloadPromise;
+  }
   function refreshLiveAdvice() {
     if (!state.meeting) return;
-    const edit = document.activeElement;
-    const draft = edit?.id === "wb-advice-budget" ? edit.value : null;
-    render();
-    if (draft !== null) {
-      const field = document.getElementById("wb-advice-budget");
-      if (field) {
-        field.value = draft;
-        field.focus({ preventScroll: true });
+    const sequence = meetingLoadSequence, date = state.date;
+    const reload = state.sourceKind === "packaged" && typeof location !== "undefined" && /^https?:$/.test(location.protocol);
+    const paint = () => {
+      if (sequence !== meetingLoadSequence || state.date !== date || !state.meeting) return;
+      const edit = document.activeElement;
+      const draft = edit?.id === "wb-advice-budget" ? edit.value : null;
+      render();
+      if (draft !== null) {
+        const field = document.getElementById("wb-advice-budget");
+        if (field) {
+          field.value = draft;
+          field.focus({ preventScroll: true });
+        }
       }
-    }
-    if (runnerDialog.open) renderRunnerDialog(true);
+      if (runnerDialog.open) renderRunnerDialog(true);
+    };
+    if (!reload) { paint(); return; }
+    return reloadLiveMarketAssets(date, sequence).then(paint);
   }
 
   function computeBettingAdvice() {
     const engine = window.GuayanBettingAdvice;
-    scheduleAdvice ??= engine?.createAdviceRefresh?.(window, refreshLiveAdvice);
+    const liveReload = typeof location !== "undefined" && /^https?:$/.test(location.protocol);
+    scheduleAdvice ??= engine?.createAdviceRefresh?.(window, refreshLiveAdvice, liveReload
+      ? { retryMs: 15000, enabled: () => state.sourceKind === "packaged" && state.date === todayHkDate() }
+      : undefined);
     if (!engine?.prepareUiAdviceInput || !state.meeting?.races?.length || state.meeting.source?.meetingDate !== state.date) return null;
     ensureAdvicePrefsLoaded();
     const input = engine.prepareUiAdviceInput({
@@ -706,6 +760,14 @@
       <p class="wb-advice-sub">因即時報價超過 180 秒，正式出擊區依風控暫停；以下以最新已擷取盤口沿用相同 cal-v2.1 引擎（V9.0 主力鎖定）試算，參考投入 HK$${preview.totalStakedHkd}／預算 HK$${preview.budget}，僅供盤前參考、不計入正式注單。開跑前請重整核對 180 秒內即時賠率。</p>
       ${rowsHtml}
     </details>`;
+  }
+
+  function pendingWatchNote(w) {
+    const pct = `${(w.pModel * 100).toFixed(1)}%`;
+    if (w.pendingQuoteState === "stale") return `${pct}% · 即時賠率已過期 · 更新中`;
+    if (w.pendingQuoteState === "missing_pair") return `${pct}% · 即時賠率暫缺 · 更新中`;
+    if (w.pendingQuoteState === "unavailable" || w.pendingQuoteState === "updating") return `${pct}% · 即時賠率更新中`;
+    return `${pct}% · 尚未取得即時賠率 · 待核驗 EV`;
   }
 
   function renderBettingAdvicePanel(plan = computeBettingAdvice()) {
@@ -855,11 +917,14 @@
     const watchList = Array.isArray(plan.watchlist) ? plan.watchlist : [];
     const driftCount = watchList.filter((w) => w.driftGuarded).length;
     const cappedCount = watchList.filter((w) => w.oddsCapped).length;
-    const pendingCount = watchList.filter(w => w.pendingOddsVerify).length;
+    const pendingRows = watchList.filter(w => w.pendingOddsVerify);
+    const pendingUpdating = pendingRows.filter(w => w.pendingQuoteState && w.pendingQuoteState !== "unquoted").length;
+    const pendingUnquoted = pendingRows.length - pendingUpdating;
     const watchParts = [];
     if (cappedCount) watchParts.push(`${cappedCount} 組 >${cal.qinMaxOdds ?? 6.5}x 不追高`);
     if (driftCount) watchParts.push(`${driftCount} 筆急冷避險`);
-    if (pendingCount) watchParts.push(`${pendingCount} 組待開盤共振`);
+    if (pendingUpdating) watchParts.push(`${pendingUpdating} 組賠率更新中`);
+    if (pendingUnquoted) watchParts.push(`${pendingUnquoted} 組尚未取得賠率`);
     if (plan.fillItemCount) watchParts.push(`${plan.fillItemCount} 組補位觀察 $0`);
     const watchHtml = watchList.length ? `
       <details class="wb-advice-watchlist">
@@ -869,7 +934,7 @@
             ? `🎯 >${cal.qinMaxOdds ?? 6.5}x 不追高 · ${finite(w.odds) ? `${w.odds.toFixed(1)}x` : "—"} · ${finite(w.ev) ? `EV +${(w.ev * 100).toFixed(1)}%` : "改看位置Q"}`
             : (w.driftGuarded
               ? `❄ 急冷避險 · ${finite(w.odds) ? `${w.odds.toFixed(1)}x` : "—"} · ${finite(w.ev) ? `EV +${(w.ev * 100).toFixed(1)}%` : "不逆市"}`
-              : `${(w.pModel * 100).toFixed(1)}% · 待開盤核驗 EV`);
+              : pendingWatchNote(w));
           return `
           <div class="wb-advice-wl-item${w.driftGuarded ? " is-drift" : ""}${w.oddsCapped ? " is-capped" : ""}">
             <strong>R${String(w.raceNo).padStart(2, "0")}</strong>
@@ -2210,7 +2275,10 @@
       const watchChips = rWatch.length ? `<div class="wb-race-advice-watch">${rWatch.map((w) => {
         const tag = w.adviceTier === "fill" ? `補位觀察 $0 · ${formatSignedEv(w.ev)}` : w.oddsCapped
           ? `🎯 >${cal.qinMaxOdds ?? 6.5}x 不追高 ${finite(w.odds) ? `${w.odds.toFixed(1)}x` : ""}`
-          : (w.driftGuarded ? `❄急冷避險 ${finite(w.odds) ? `${w.odds.toFixed(1)}x` : ""}` : `◎共振待開盤 ${(w.pModel * 100).toFixed(1)}%`);
+          : (w.driftGuarded ? `❄急冷避險 ${finite(w.odds) ? `${w.odds.toFixed(1)}x` : ""}`
+            : (w.pendingQuoteState === "stale" ? `◎共振賠率更新中 ${(w.pModel * 100).toFixed(1)}%`
+              : (w.pendingQuoteState === "missing_pair" || w.pendingQuoteState === "unavailable" || w.pendingQuoteState === "updating"
+                ? `◎共振賠率暫缺 ${(w.pModel * 100).toFixed(1)}%` : `◎共振尚未取得賠率 ${(w.pModel * 100).toFixed(1)}%`)));
         const cls = w.adviceTier === "fill" ? "is-fill" : w.oddsCapped ? "is-capped" : (w.driftGuarded ? "is-drift" : "is-skip");
         return `<span class="wb-advice-status ${cls}">[${esc(w.poolLabel)}] ${esc(w.selectionText)} · ${esc(tag)}</span>`;
       }).join("")}</div>` : "";
