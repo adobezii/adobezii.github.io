@@ -164,7 +164,7 @@ window.MEETINGS_MANIFEST = {
       "firstRaceEventAt": "2027-01-01T12:30:00+08:00",
       "serviceEnabled": false,
       "importEnabled": true,
-      "hasPostrace": false,
+      "hasPostrace": true,
       "hasContext": true,
       "hasSheet": false,
       "hasV7Prospective": false,
