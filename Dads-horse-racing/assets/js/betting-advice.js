@@ -2085,9 +2085,9 @@
     };
   }
 
-  // Also reject old, previously playable fill rows from cached/caller-built plans.
+  // Also reject old, previously playable fill rows and read-only snapshot previews.
   function isOfficialItem(item) {
-    return !!item && !isShadowItem(item) && !item.isWatchlist && !item.isPlayableFill &&
+    return !!item && !isShadowItem(item) && !item.isSnapshotPreview && !item.isWatchlist && !item.isPlayableFill &&
       (item.adviceTier == null || item.adviceTier === "core") &&
       (item.adviceTier !== "core" || passesCoreFloor(item, true));
   }
@@ -3125,10 +3125,139 @@
   }
 
   /**
+   * 靜態頁／開跑前數小時專用「最新快照基準預覽（唯讀參考，非即時下單價）」。
+   * 僅於即時瀏覽當日或未來賽日（`input.decisionAt === undefined`）且至少有一場未開跑賽事
+   * 因 180 秒保護排除過期報價時啟用；100% 複用 `buildMeetingAdvicePlan`（cal-v2.1-steady3x、V9.0 主力鎖定），
+   * 所有回傳項目皆標註 `isSnapshotPreview: true` 與 `readOnly: true`，絕不計入正式注單。
+   */
+  function buildSnapshotPreviewPlan(input = {}, userOpts = {}) {
+    if (!input || input.decisionAt !== undefined) return null;
+    const liveDecision = officialDecision(input);
+    if (typeof liveDecision !== "string") return null;
+    const nowCutoff = adviceInstant(liveDecision);
+    if (nowCutoff === null) return null;
+    const meeting = input.meeting;
+    const races = Array.isArray(meeting?.races) ? meeting.races : [];
+    const snaps = input.context?.snapshots;
+    if (!races.length || !Array.isArray(snaps) || !snaps.length) return null;
+
+    const maxAgeNs = BigInt(CALIBRATION_V2.maxQuoteAgeSeconds) * 1000000000n;
+    const decisionByRace = {};
+    const raceSnapshotAt = {};
+    let staleRaceCount = 0;
+    let staleExcludedCount = 0;
+    let earliestSnapMs = Infinity;
+    let latestSnapMs = -Infinity;
+
+    for (const race of races) {
+      const rno = Number(race?.no ?? race?.raceNo);
+      if (!Number.isInteger(rno) || rno < 1) continue;
+      let start = raceStart(input, rno);
+      const rSnaps = snapshotsForRace(snaps, rno);
+      for (const snap of rSnaps) {
+        if (Number(snap?.raceNo) !== rno || !["WIN", "PLA", "QIN", "QPL"].includes(snap.pool)) continue;
+        const ev = adviceInstant(snap.eventAt);
+        if (ev !== null && (start === null || ev < start)) start = ev;
+      }
+      if (start === null || nowCutoff >= start) continue;
+
+      const latestPerSel = new Map();
+      for (const snap of rSnaps) {
+        if (Number(snap?.raceNo) !== rno || !["WIN", "PLA", "QIN", "QPL"].includes(snap.pool)) continue;
+        const key = snap.pool === "WIN" || snap.pool === "PLA"
+          ? /^horse-(\d+)$/.exec(snap.selectionKey)?.[1] : parsePairSelectionKey(snap.selectionKey);
+        if (!key) continue;
+        const { capturedAt = snap.asOf, asOf = capturedAt } = snap;
+        const at = adviceInstant(capturedAt);
+        const eff = asOf === capturedAt ? at : adviceInstant(asOf);
+        if (at === null || eff === null) continue;
+        const clocks = [at, eff];
+        for (const clock of [snap.receivedAt, snap.generatedAt]) {
+          if (clock !== undefined) clocks.push(adviceInstant(clock));
+        }
+        if (clocks.includes(null) || clocks.some(t => t > nowCutoff || t >= start)) continue;
+        if (snap.status !== "available" || (snap.quote?.status != null && snap.quote.status !== "available") ||
+            (snap.quote?.value?.status != null && !["available", "official"].includes(snap.quote.value.status)) ||
+            extractSnapshotOdds(snap) === null) continue;
+        const id = `${snap.pool}:${key}`;
+        const prev = latestPerSel.get(id);
+        if (prev && prev.at >= at) continue;
+        const maxClock = clocks.reduce((m, t) => (t > m ? t : m), at);
+        const minPriceClock = eff < at ? eff : at;
+        if (maxClock - minPriceClock > maxAgeNs) continue;
+        const iso = snap.receivedAt && adviceInstant(snap.receivedAt) === maxClock
+          ? snap.receivedAt
+          : (snap.generatedAt && adviceInstant(snap.generatedAt) === maxClock ? snap.generatedAt : capturedAt);
+        latestPerSel.set(id, { at, maxClock, iso, priceIso: capturedAt, pool: snap.pool });
+      }
+
+      let latestEligibleNs = null;
+      let latestEligibleIso = null;
+      let latestPriceIso = null;
+      let raceHasFresh = false;
+      let raceStaleCount = 0;
+      for (const entry of latestPerSel.values()) {
+        if (nowCutoff - entry.at <= maxAgeNs) raceHasFresh = true;
+        else raceStaleCount++;
+        if (entry.pool === "WIN" || entry.pool === "PLA") {
+          if (latestEligibleNs === null || entry.maxClock > latestEligibleNs) {
+            latestEligibleNs = entry.maxClock;
+            latestEligibleIso = entry.iso;
+            latestPriceIso = entry.priceIso;
+          }
+        }
+      }
+      if (!latestEligibleIso) continue;
+      if (raceStaleCount > 0 && !raceHasFresh) {
+        staleRaceCount++;
+        staleExcludedCount += raceStaleCount;
+      }
+      decisionByRace[rno] = latestEligibleIso;
+      raceSnapshotAt[rno] = latestPriceIso || latestEligibleIso;
+      const ms = Date.parse(raceSnapshotAt[rno]);
+      if (finite(ms)) {
+        if (ms < earliestSnapMs) earliestSnapMs = ms;
+        if (ms > latestSnapMs) latestSnapMs = ms;
+      }
+    }
+
+    if (staleRaceCount === 0 || !Object.keys(decisionByRace).length) return null;
+
+    const previewOpts = { ...userOpts, minPlayableRaces: 0 };
+    const rawPreview = buildMeetingAdvicePlan({ ...input, decisionAt: decisionByRace }, previewOpts);
+    const allocated = allocateStakes(rawPreview, {
+      totalBudget: userOpts.totalBudget ?? DEFAULT_OPTIONS.totalBudget,
+      mode: userOpts.mode ?? DEFAULT_OPTIONS.mode,
+      disabledIds: [],
+    });
+    const markReadOnly = row => ({
+      ...row,
+      isSnapshotPreview: true,
+      readOnly: true,
+      snapshotAt: raceSnapshotAt[row.raceNo] || null,
+    });
+    return {
+      ...allocated,
+      isSnapshotPreview: true,
+      readOnly: true,
+      generatedAt: liveDecision,
+      staleRaceCount,
+      staleExcludedCount,
+      raceSnapshotAt,
+      snapshotRange: {
+        earliest: finite(earliestSnapMs) ? new Date(earliestSnapMs).toISOString() : null,
+        latest: finite(latestSnapMs) ? new Date(latestSnapMs).toISOString() : null,
+      },
+      items: (allocated.items || []).map(markReadOnly),
+      watchlist: (allocated.watchlist || []).map(markReadOnly),
+    };
+  }
+
+  /**
    * 輸出可一鍵複製之純文字注單。
    */
   function formatAdviceSlipText(plan) {
-    if (isShadowPlan(plan)) return "";
+    if (isShadowPlan(plan) || plan?.isSnapshotPreview) return "";
     const modeNames = { flat: "平注 1u", tiered: "信心分級 1u–2u", capped: "保守比例封頂" };
     const cal = plan.calibration || CALIBRATION_V2;
     const reserveHkd = finite(plan.unspentReserveHkd) ? plan.unspentReserveHkd : Math.max(0, (plan.budget || 0) - (plan.totalStakedHkd || 0));
@@ -3203,6 +3332,7 @@
     isOfficialItem,
     buildMeetingAdvicePlan,
     buildMeetingAdviceShadow,
+    buildSnapshotPreviewPlan,
     allocateStakes,
     allocateStakesChronological,
     settleAdvicePlan,

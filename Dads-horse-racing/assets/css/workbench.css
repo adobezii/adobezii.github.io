@@ -2963,6 +2963,71 @@ html {
 }
 
 /* ── 觀察／共振候補區塊與焦點達標徽章 ── */
+.wb-advice-preview {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, var(--gy-status-warn-fg, #8a5a00) 45%, var(--wb-line-strong));
+  background: color-mix(in srgb, var(--gy-status-warn-bg, #fbf4e4) 68%, var(--wb-surface));
+  font-size: 0.82rem;
+}
+.wb-advice-preview.is-compact { margin-top: 8px; padding: 8px 10px; }
+.wb-advice-preview summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--gy-status-warn-fg, #7c4d00);
+}
+.wb-advice-preview-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+.wb-advice-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-line-soft);
+}
+.wb-advice-preview-race {
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--wb-ink);
+  min-width: 30px;
+}
+.wb-advice-preview-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.wb-advice-preview-main small { color: var(--wb-muted); font-variant-numeric: tabular-nums; }
+.wb-advice-preview-stake {
+  margin-left: auto;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--gy-status-warn-fg, #7c4d00);
+  white-space: nowrap;
+}
+.wb-preview-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: var(--gy-status-warn-bg, #fbf4e4);
+  color: var(--gy-status-warn-fg, #7c4d00);
+  border: 1px solid color-mix(in srgb, var(--gy-status-warn-fg, #8a5a00) 30%, transparent);
+}
+.wb-runner-advice-strip.is-preview {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--gy-status-warn-fg, #8a5a00) 45%, var(--wb-line));
+  background: color-mix(in srgb, var(--gy-status-warn-bg, #fbf4e4) 68%, var(--wb-surface));
+}
 .wb-advice-watchlist {
   margin-top: 12px;
   padding: 10px 12px;

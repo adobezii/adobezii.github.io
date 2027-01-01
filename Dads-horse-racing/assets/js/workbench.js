@@ -616,7 +616,15 @@
       mode: state.advice.mode,
       disabledIds: state.advice.disabledIds,
     });
-    return engine.settleAdvicePlan(allocated, state.postrace);
+    const settled = engine.settleAdvicePlan(allocated, state.postrace);
+    const snapshotPreview = typeof engine.buildSnapshotPreviewPlan === "function"
+      ? engine.buildSnapshotPreviewPlan(input, {
+          totalBudget: state.advice.budget,
+          mode: state.advice.mode,
+        })
+      : null;
+    if (snapshotPreview) settled.snapshotPreview = snapshotPreview;
+    return settled;
   }
 
   // Presentation only: never attach research rows to the official plan.
@@ -652,6 +660,52 @@
 
   function quoteNoticeHtml(text) {
     return text ? `<p class="wb-advice-sub" role="status">${esc(text)}</p>` : "";
+  }
+
+  function formatSnapshotHkTime(iso) {
+    if (!iso) return "—";
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return "—";
+    const d = new Date(ms + 8 * 3600000);
+    return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+  }
+
+  function formatSnapshotRangeHk(preview) {
+    const e = formatSnapshotHkTime(preview?.snapshotRange?.earliest);
+    const l = formatSnapshotHkTime(preview?.snapshotRange?.latest);
+    if (e === "—" && l === "—") return "最新快照";
+    return e === l ? e : `${e}–${l}`;
+  }
+
+  function renderSnapshotPreviewPanel(plan, filter = "ALL") {
+    const preview = plan?.snapshotPreview;
+    if (!preview || !preview.isSnapshotPreview) return "";
+    const rangeTxt = formatSnapshotRangeHk(preview);
+    const items = (preview.items || []).filter((it) => filter === "ALL" || it.pool === filter);
+    const openAttr = (plan.items || []).length === 0 ? " open" : "";
+    const rowsHtml = items.length
+      ? `<div class="wb-advice-preview-list">${items.map((it) => {
+          const beTxt = finite(it.odds) && it.odds > 1 ? ` · 打和 ${(100 / it.odds).toFixed(1)}%` : "";
+          const prepTag = it.prepAlert
+            ? ` <span class="wb-prep-badge is-${esc(it.prepAlert.readiness)}">${it.prepAlert.readiness === "red" ? "🔴" : it.prepAlert.readiness === "amber" ? "🟡" : "🟢"} ${esc((it.prepAlert.switches || []).slice(0, 2).join("／"))}</span>`
+            : "";
+          const snapTxt = formatSnapshotHkTime(it.snapshotAt);
+          return `<div class="wb-advice-preview-row">
+            <span class="wb-advice-preview-race">R${String(it.raceNo).padStart(2, "0")}</span>
+            <span class="wb-advice-pool is-${it.pool.toLowerCase()}">${esc(it.poolLabel)}</span>
+            <span class="wb-advice-preview-main">
+              <strong>${esc(it.selectionText)}</strong> <span class="wb-preview-badge">快照預覽</span>${prepTag}
+              <small>快照 ${esc(snapTxt)} · ${finite(it.odds) ? `${it.odds.toFixed(1)}x` : "—"} · 校準 ${(it.pModel * 100).toFixed(1)}%${beTxt} · ${finite(it.ev) ? `真實 ${formatSignedEv(it.ev)}` : "—"}${finite(it.devigEdge) ? ` · 去水 ${formatSignedEv(it.devigEdge)}` : ""}</small>
+            </span>
+            <span class="wb-advice-preview-stake">參考 HK$${it.stakeHkd}</span>
+          </div>`;
+        }).join("")}</div>`
+      : `<p class="wb-advice-sub">依最新快照（${esc(rangeTxt)}）試算，目前篩選條件下無達標 ~3x 正 EV 參考注項。</p>`;
+    return `<details class="wb-advice-preview"${openAttr} aria-label="最新快照基準預覽（唯讀參考）">
+      <summary>最新快照基準預覽（唯讀參考 · 非即時下單價 · 快照 ${esc(rangeTxt)} · ${preview.betRaceCount} 場 / ${preview.items.length} 注達標）</summary>
+      <p class="wb-advice-sub">因即時報價超過 180 秒，正式出擊區依風控暫停；以下以最新已擷取盤口沿用相同 cal-v2.1 引擎（V9.0 主力鎖定）試算，參考投入 HK$${preview.totalStakedHkd}／預算 HK$${preview.budget}，僅供盤前參考、不計入正式注單。開跑前請重整核對 180 秒內即時賠率。</p>
+      ${rowsHtml}
+    </details>`;
   }
 
   function renderBettingAdvicePanel(plan = computeBettingAdvice()) {
@@ -874,6 +928,7 @@
         </div>
         ${skipRaces.length ? `<div class="wb-advice-skip-strip"><strong>觀望／棄場（${skipRaces.length} 場）：</strong><span>${esc(skipRaces.join("、"))}（無達標正 EV 馬，不強行下單）</span></div>` : ""}
         ${bodyHtml}
+        ${renderSnapshotPreviewPanel(plan, filter)}
         ${watchHtml}
         ${renderShadowDiagnostics(plan)}
         <p class="wb-advice-disclaimer" role="note">※ 聲明：此面板為研究模擬與自訂預算分配工具；2,543 場歷史校準回測尚未證明穩定正報酬（kelly.js 維持凍結零異動），不構成保證盈利或投注勸誘。</p>
@@ -2121,6 +2176,18 @@
         const cls = w.adviceTier === "fill" ? "is-fill" : w.oddsCapped ? "is-capped" : (w.driftGuarded ? "is-drift" : "is-skip");
         return `<span class="wb-advice-status ${cls}">[${esc(w.poolLabel)}] ${esc(w.selectionText)} · ${esc(tag)}</span>`;
       }).join("")}</div>` : "";
+      const previewItems = (advicePlan.snapshotPreview?.items || []).filter((it) => Number(it.raceNo) === rno);
+      const previewRaceHtml = previewItems.length ? `<details class="wb-advice-preview is-compact" open>
+        <summary>本場最新快照基準預覽（唯讀參考 · 快照 ${esc(formatSnapshotHkTime(advicePlan.snapshotPreview?.raceSnapshotAt?.[rno]))} · 非即時下單價）</summary>
+        <div class="wb-advice-preview-list">${previewItems.map((it) => {
+          const beTxt = finite(it.odds) && it.odds > 1 ? ` · 打和 ${(100 / it.odds).toFixed(1)}%` : "";
+          return `<div class="wb-advice-preview-row">
+            <span class="wb-advice-pool is-${it.pool.toLowerCase()}">${esc(it.poolLabel)}</span>
+            <span class="wb-advice-preview-main"><strong>${esc(it.selectionText)}</strong><small>${finite(it.odds) ? `${it.odds.toFixed(1)}x` : "—"} · 校準 ${(it.pModel * 100).toFixed(1)}%${beTxt} · 真實 ${formatSignedEv(it.ev)}</small></span>
+            <span class="wb-advice-preview-stake">參考 HK$${it.stakeHkd}</span>
+          </div>`;
+        }).join("")}</div>
+      </details>` : "";
       return `<section class="wb-race-advice-card is-skip" aria-label="本場 ${esc(calShort)} 投注建議">
         <div class="wb-race-advice-head">
           <strong>本場 ${esc(calShort)} 建議：觀望／棄場</strong>
@@ -2128,6 +2195,7 @@
         </div>
         <p class="wb-race-advice-reason">${esc(rSum?.skipReason || "無達標正 EV 馬，嚴守風控不強行下單。")}</p>
         ${quoteNoticeHtml(rSum?.quoteFreshness?.notice)}
+        ${previewRaceHtml}
         ${watchChips}
       </section>`;
     }
@@ -2918,7 +2986,13 @@
       }
       return "";
     })();
-    const liveHtml = runnerAdviceHtml + quoteNoticeHtml(advicePlan?.raceSummaries.find(r => r.raceNo === race.no)?.quoteFreshness?.notice);
+    const previewRunnerItems = !runnerAdvice?.items?.length
+      ? (advicePlan?.snapshotPreview?.items || []).filter((it) => Number(it.raceNo) === Number(race.no) && (it.horses || []).includes(Number(no)))
+      : [];
+    const previewRunnerHtml = previewRunnerItems.length
+      ? `<div class="wb-runner-advice-strip is-preview" role="region" aria-label="單駒最新快照預覽（唯讀參考）"><strong>最新快照基準預覽（唯讀 · 快照 ${esc(formatSnapshotHkTime(advicePlan?.snapshotPreview?.raceSnapshotAt?.[race.no]))}，非即時下單價）</strong><span>${esc(previewRunnerItems.map((it) => `${it.poolLabel} @${finite(it.odds) ? it.odds.toFixed(1) : "—"}x · 校準 ${(it.pModel * 100).toFixed(1)}% · EV ${formatSignedEv(it.ev)}（參考 HK$${it.stakeHkd}）`).join(" ｜ "))}</span></div>`
+      : "";
+    const liveHtml = runnerAdviceHtml + previewRunnerHtml + quoteNoticeHtml(advicePlan?.raceSummaries.find(r => r.raceNo === race.no)?.quoteFreshness?.notice);
     const liveSlot = adviceOnly && runnerDialog.querySelector("[data-runner-advice]");
     if (liveSlot) {
       liveSlot.innerHTML = liveHtml;

@@ -1577,11 +1577,58 @@
       if (post && typeof eng.settleAdvicePlan === "function") {
         plan = eng.settleAdvicePlan(plan, post);
       }
+      const snapshotPreview = typeof eng.buildSnapshotPreviewPlan === "function"
+        ? eng.buildSnapshotPreviewPlan(input, { totalBudget: prefs.totalBudget, mode: prefs.mode })
+        : null;
+      if (snapshotPreview) plan = { ...plan, snapshotPreview };
       return plan;
     } catch { return null; }
   }
   function classicQuoteNotice(text) {
     return text ? `<p class="panel-note" role="status">${esc(text)}</p>` : "";
+  }
+  function formatClassicSnapshotHkTime(iso) {
+    if (!iso) return "—";
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return "—";
+    const d = new Date(ms + 8 * 3600000);
+    return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+  }
+  function formatClassicSnapshotRange(preview) {
+    const e = formatClassicSnapshotHkTime(preview?.snapshotRange?.earliest);
+    const l = formatClassicSnapshotHkTime(preview?.snapshotRange?.latest);
+    if (e === "—" && l === "—") return "最新快照";
+    return e === l ? e : `${e}–${l}`;
+  }
+  function renderClassicSnapshotPreview(plan, raceNo = null) {
+    const preview = plan?.snapshotPreview;
+    if (!preview || !preview.isSnapshotPreview) return "";
+    const items = raceNo == null
+      ? (preview.items || [])
+      : (preview.items || []).filter((row) => Number(row.raceNo) === Number(raceNo));
+    if (raceNo != null && !items.length) return "";
+    const rangeTxt = raceNo == null
+      ? formatClassicSnapshotRange(preview)
+      : formatClassicSnapshotHkTime(preview.raceSnapshotAt?.[raceNo]);
+    const openAttr = (raceNo == null ? !(plan.items || []).length : true) ? " open" : "";
+    const summaryLabel = raceNo == null
+      ? `最新快照基準預覽（唯讀參考 · 非即時下單價 · 快照 ${rangeTxt} · ${preview.betRaceCount} 場 / ${preview.items.length} 注達標）`
+      : `本場最新快照基準預覽（唯讀參考 · 快照 ${rangeTxt} · 非即時下單價）`;
+    const listHtml = items.length
+      ? `<div class="classic-preview-list">${items.map((row) => {
+          const beTxt = Number.isFinite(row.odds) && row.odds > 1 ? ` · 打和 ${(100 / row.odds).toFixed(1)}%` : "";
+          return `<div class="classic-preview-row">
+            <span class="tag">R${String(row.raceNo).padStart(2, "0")} ${esc(row.poolLabel)}</span>
+            <span class="classic-advice-main"><strong>${esc(row.selectionText)} <span class="classic-tier-badge is-preview">快照預覽</span></strong><small>快照 ${esc(formatClassicSnapshotHkTime(row.snapshotAt))} · ${Number.isFinite(row.odds) ? `${row.odds.toFixed(1)}x` : "—"} · 校準 ${(row.pModel * 100).toFixed(1)}%${beTxt} · EV ${formatClassicSignedEv(row.ev)}</small></span>
+            <strong class="classic-preview-amt">參考 HK$${row.stakeHkd}</strong>
+          </div>`;
+        }).join("")}</div>`
+      : `<p class="panel-note">依最新快照（${esc(rangeTxt)}）試算，目前亦無達標 ~3x 正 EV 參考注項。</p>`;
+    return `<details class="advice-preview-details"${openAttr} aria-label="最新快照基準預覽（唯讀參考）">
+      <summary>${esc(summaryLabel)}</summary>
+      <p class="panel-note">因即時報價超過 180 秒，正式區已暫停；以下以最新快照沿用相同 cal-v2.1 引擎（V9.0 主力鎖定）試算（參考投入 HK$${preview.totalStakedHkd}／預算 HK$${preview.budget}），僅供盤前參考、不計入正式注單。開跑前請重整確認 180 秒內即時賠率。</p>
+      ${listHtml}
+    </details>`;
   }
   function classicFillControls() {
     const current = classicAdvicePrefs().minRaces;
@@ -1638,6 +1685,7 @@
           ${settledHtml}
         </div>
         ${itemsHtml}
+        ${renderClassicSnapshotPreview(plan)}
         ${watch.length ? `<details class="advice-watch-details"><summary>觀察／避險候補（HK$0 · 共 ${watch.length} 組）</summary>
           <ul>${watch.map((w) => `<li>R${String(w.raceNo).padStart(2, "0")} [${esc(w.poolLabel)}] ${esc(w.selectionText)} · ${esc(w.reasons.join(" · "))}</li>`).join("")}</ul></details>` : ""}
       </div>
@@ -1772,6 +1820,7 @@
       ${heatStrip}<div class="advice-head-row"><strong>${activeItems.length ? `本場已分配 ${activeItems.length} 注（小計 HK$${activeItems.reduce((s, r) => s + r.stakeHkd, 0)}）` : esc(summary.skipReason || "本場未分配注碼")}</strong>
       <button type="button" class="ghost-btn" data-action="copy-advice-summary">複製本場策略摘要</button></div>
       ${tabsHtml}<div class="advice-pick-list">${cards || "此篩選下沒有正式注項"}</div>
+      ${!items.length ? renderClassicSnapshotPreview(plan, race.no) : ""}
       ${pending.length ? `<details class="advice-watch-details"><summary>觀察／避險候補（HK$0 · ${pending.length} 組）${pending.some(w => w.adviceTier === "fill") ? '<span class="classic-tier-badge is-fill">補位觀察 $0</span>' : ""}</summary>
         <ul>${pending.map(w => `<li>${esc(w.poolLabel)} ${esc(w.selectionText)} · ${esc(w.reasons.join(" · "))}</li>`).join("")}</ul></details>` : ""}
       </div></section>`;
@@ -3092,12 +3141,19 @@
       <p class="footnote panel-padding">${plan.lines.length > 100 ? "畫面只顯示首 100 行；總數及總額涵蓋全部選項。" : "每行有獨立選項識別碼，可供未來正式派彩回查。"} 不包含官方最小投注單位或跨場開售安排的認證。</p></section>` : "";
     const meetingAdvice = computeMeetingAdviceForClassic();
     const adviceQuickItems = (meetingAdvice?.items || []).filter(activeClassicAdvice);
+    const previewQuickItems = !adviceQuickItems.length ? (meetingAdvice?.snapshotPreview?.items || []) : [];
+    const previewQuickHtml = previewQuickItems.length
+      ? `<div class="classic-ticket-preview">
+          <p class="panel-note" style="margin:6px 0 4px"><strong>最新快照預覽（唯讀參考 · 快照 ${esc(formatClassicSnapshotRange(meetingAdvice.snapshotPreview))}，非即時下單價）</strong></p>
+          <div class="classic-ticket-advice-list">${previewQuickItems.map((it) => `<div class="classic-ticket-advice-row"><span>R${String(it.raceNo).padStart(2, "0")} [${esc(it.poolLabel)}] ${esc(it.selectionText)} @${it.odds.toFixed(1)}x · EV ${formatClassicSignedEv(it.ev)}（參考 HK$${it.stakeHkd}）</span></div>`).join("")}</div>
+        </div>`
+      : "";
     const adviceQuickHtml = `<div class="explain classic-ticket-advice">
       <strong>今日 cal-v2.1 穩健 ~3x 正式建議快捷帶入</strong>
       ${classicQuoteNotice(meetingAdvice?.quoteNotice)}
       ${adviceQuickItems.length
         ? `<div class="classic-ticket-advice-list">${adviceQuickItems.map((it) => `<div class="classic-ticket-advice-row"><span>R${String(it.raceNo).padStart(2, "0")} [${esc(it.poolLabel)}] ${esc(it.selectionText)} @${it.odds.toFixed(1)}x（HK$${it.stakeHkd}）</span><button type="button" class="sig-action-btn" data-action="advice-to-ticket" data-item-id="${esc(it.id)}">帶入</button></div>`).join("")}</div>`
-        : `<p class="panel-note" style="margin:6px 0 0">今日目前無達標 ~3x 正式注項；仍可於左側手動試算任意彩池組合。</p>`}
+        : `<p class="panel-note" style="margin:6px 0 0">今日目前無達標 ~3x 正式注項；仍可於左側手動試算任意彩池組合。</p>${previewQuickHtml}`}
     </div>`;
     return `${heading("PAPER TICKETS", "只在本機，試算組合", "只生成研究草稿；不登入、不提交真實投注。")}
       <div class="ticket-layout"><section class="panel"><div class="analysis-body"><form id="ticket-form">
