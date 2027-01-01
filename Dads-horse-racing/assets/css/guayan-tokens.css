@@ -32,6 +32,14 @@
   --gy-gold-soft: light-dark(#f4e8ca, #332d20);
   --gy-gold-deep: light-dark(#75551f, #f4d58d);
 
+  /* ── 雙核高亮、心水星標與視覺條 ── */
+  --gy-v10-accent: light-dark(#155e45, #7fe0b6);
+  --gy-v10-soft: light-dark(#dff2ea, #17382b);
+  --gy-star: light-dark(#b87d14, #f5c85b);
+  --gy-star-soft: light-dark(#fbf0d3, #352b14);
+  --gy-bar-track: light-dark(#e7dfd0, #273730);
+  --gy-rail-bg: light-dark(rgba(255, 253, 248, 0.94), rgba(20, 31, 26, 0.94));
+
   /* ── 語意狀態色（四態統一，雙工作台共用） ── */
   --gy-status-green-bg: light-dark(#e1f3e9, #153325);
   --gy-status-green-fg: light-dark(#135b3a, #8de4b3);

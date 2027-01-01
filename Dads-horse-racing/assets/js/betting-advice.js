@@ -567,15 +567,23 @@
 
   // Shared by v3 decision-time checks and official quote filtering/display.
   // Parse fractions separately so a future tick cannot round down to the cutoff.
+  const adviceInstantCache = new Map();
   function adviceInstant(value) {
     if (typeof value !== "string") return null;
+    if (adviceInstantCache.has(value)) return adviceInstantCache.get(value);
     const match = /^(\d{4}-\d\d-\d\d)T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
-    if (!match) return null;
-    const [, day, hour, minute, second, fraction = "", zone] = match;
-    const ms = Date.parse(`${day}T${hour}:${minute}:${second}${zone}`);
-    // Date.parse silently rolls e.g. 30 February into March.
-    if (!finite(ms) || new Date(day).toISOString().slice(0, 10) !== day) return null;
-    return BigInt(ms) * 1000000n + BigInt(fraction.padEnd(9, "0"));
+    let parsed = null;
+    if (match) {
+      const [, day, hour, minute, second, fraction = "", zone] = match;
+      const ms = Date.parse(`${day}T${hour}:${minute}:${second}${zone}`);
+      // Date.parse silently rolls e.g. 30 February into March.
+      if (finite(ms) && new Date(day).toISOString().slice(0, 10) === day) {
+        parsed = BigInt(ms) * 1000000n + BigInt(fraction.padEnd(9, "0"));
+      }
+    }
+    if (adviceInstantCache.size >= 16384) adviceInstantCache.clear();
+    adviceInstantCache.set(value, parsed);
+    return parsed;
   }
 
   // Resolve once per meeting. Never compare archived prices to today's clock.

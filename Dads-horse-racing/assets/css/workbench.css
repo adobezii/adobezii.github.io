@@ -3687,3 +3687,685 @@ th[aria-sort="descending"] .wb-sort-btn::after {
   font-weight: 600;
   font-size: 0.9rem;
 }
+
+/* === 2027 升級：賽日指揮條、三焦點分頁、雙核進度條、搜尋、騎練卡與心水筆記 === */
+.wb-num,
+.wb-prob-val,
+.wb-kpi-val,
+.wb-rail-countdown,
+.wb-pick-dual-row,
+.wb-advice-kpi strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-search-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.wb-topbar-tools .wb-icon-button,
+.wb-menu-button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.wb-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  border: 1px solid var(--gy-line-strong);
+  background: var(--gy-surface-soft);
+  color: var(--gy-muted);
+  font: 700 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Sticky 賽日指揮條 */
+.wb-race-rail {
+  position: sticky;
+  top: 0;
+  z-index: 25;
+  background: var(--gy-rail-bg);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--gy-line);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--gy-brand-deep) 6%, transparent);
+}
+.wb-race-rail[hidden] {
+  display: none;
+}
+.wb-race-rail-inner {
+  max-width: var(--gy-page-max);
+  margin: 0 auto;
+  padding: 8px 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.wb-rail-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 0;
+}
+.wb-rail-pills::-webkit-scrollbar {
+  display: none;
+}
+.wb-rail-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--gy-line);
+  background: var(--gy-surface);
+  color: var(--gy-ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .14s ease, border-color .14s ease, transform .12s ease;
+}
+.wb-rail-pill:hover {
+  border-color: var(--gy-gold);
+  background: var(--gy-surface-soft);
+}
+.wb-rail-pill.is-finished {
+  opacity: 0.72;
+  background: var(--gy-surface-soft);
+}
+.wb-rail-pill.is-next:not(.is-active) {
+  border-color: var(--gy-gold);
+  background: var(--gy-gold-soft);
+  color: var(--gy-gold-deep);
+}
+.wb-rail-pill.is-active,
+.wb-rail-pill.is-active.is-finished,
+.wb-rail-pill.is-active.is-next {
+  opacity: 1;
+  background: var(--gy-brand);
+  border-color: var(--gy-brand);
+  color: var(--gy-brand-on);
+}
+.wb-rail-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--gy-line-strong);
+}
+.wb-rail-dot.is-bet {
+  background: var(--gy-status-green-fg);
+}
+.wb-rail-dot.is-next {
+  background: var(--gy-gold);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--gy-gold) 28%, transparent);
+}
+.wb-rail-dot.is-finished {
+  background: var(--gy-muted);
+}
+.wb-rail-pill.is-active .wb-rail-dot.is-bet {
+  background: #8de4b3;
+}
+.wb-rail-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.wb-rail-next-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--gy-gold);
+  background: var(--gy-gold-soft);
+  color: var(--gy-gold-deep);
+  font-size: 12.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wb-rail-next-btn:hover {
+  background: var(--gy-gold);
+  color: var(--gy-brand-on);
+}
+.wb-rail-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--gy-line);
+  background: var(--gy-surface);
+  color: var(--gy-ink-soft);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wb-rail-refresh-btn:hover {
+  border-color: var(--gy-brand);
+  color: var(--gy-ink);
+}
+.wb-rail-refresh-btn.is-busy {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+/* 首屏精簡決策摘要卡 */
+.wb-command-hero {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0 12px;
+}
+.wb-command-kpi {
+  padding: 12px 14px;
+  border-radius: var(--gy-radius-sm);
+  border: 1px solid var(--gy-line);
+  background: var(--gy-surface);
+  box-shadow: var(--gy-shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.wb-command-kpi.is-highlight {
+  border-color: color-mix(in srgb, var(--gy-v10-accent) 45%, var(--gy-line));
+  background: linear-gradient(180deg, var(--gy-surface) 0%, color-mix(in srgb, var(--gy-v10-soft) 45%, var(--gy-surface)) 100%);
+}
+.wb-command-kpi span {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--gy-muted);
+  letter-spacing: 0.02em;
+}
+.wb-command-kpi strong {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--gy-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wb-command-kpi small {
+  font-size: 11.5px;
+  color: var(--gy-ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 總覽三焦點分頁列 */
+.wb-overview-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 14px;
+  padding: 5px;
+  border-radius: 14px;
+  border: 1px solid var(--gy-line);
+  background: var(--gy-surface-soft);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.wb-overview-tabs::-webkit-scrollbar {
+  display: none;
+}
+.wb-overview-tab {
+  flex: 1 1 0;
+  min-height: 42px;
+  padding: 8px 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--gy-ink-soft);
+  font-size: 14px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: background .15s ease, color .15s ease, box-shadow .15s ease;
+}
+.wb-overview-tab:hover {
+  color: var(--gy-ink);
+  background: color-mix(in srgb, var(--gy-surface) 70%, transparent);
+}
+.wb-overview-tab[aria-selected="true"] {
+  background: var(--gy-brand);
+  color: var(--gy-brand-on);
+  box-shadow: var(--gy-shadow-sm);
+}
+.wb-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--gy-ink) 10%, transparent);
+  color: inherit;
+}
+.wb-overview-tab[aria-selected="true"] .wb-tab-badge {
+  background: color-mix(in srgb, var(--gy-brand-on) 18%, transparent);
+}
+.wb-overview-panel[hidden] {
+  display: none;
+}
+
+/* 賽事馬簿快速過濾列 */
+.wb-race-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+.wb-race-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 雙核機率條與 V10.1 首位高亮 */
+.wb-pick-dual {
+  width: 100%;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--gy-line-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+}
+.wb-pick-dual-row {
+  display: grid;
+  grid-template-columns: 36px 1fr auto;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.2;
+}
+.wb-pick-dual-row.is-v10 b {
+  color: var(--gy-v10-accent);
+  font-weight: 800;
+}
+.wb-pick-dual-row.is-v9 b {
+  color: var(--gy-ink-soft);
+  font-weight: 700;
+}
+.wb-prob-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--gy-bar-track);
+  overflow: hidden;
+}
+.wb-prob-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--gy-ink-soft);
+}
+.wb-pick-dual-row.is-v10 .wb-prob-fill {
+  background: var(--gy-v10-accent);
+}
+.wb-pick-dual-row.is-v9 .wb-prob-fill {
+  background: var(--gy-gold);
+}
+.wb-pick-odds-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--gy-muted);
+}
+.wb-pick-card-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.wb-pick-card-wrap .wb-pick {
+  height: 100%;
+}
+
+/* 心水星標與筆記 */
+.wb-star-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--gy-line);
+  background: var(--gy-surface);
+  color: var(--gy-muted);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background .12s ease, border-color .12s ease, color .12s ease;
+}
+.wb-star-btn:hover {
+  border-color: var(--gy-star);
+  color: var(--gy-star);
+}
+.wb-star-btn[aria-pressed="true"] {
+  border-color: var(--gy-star);
+  background: var(--gy-star-soft);
+  color: var(--gy-star);
+}
+.wb-pick-card-wrap .wb-star-btn.is-floating {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  font-size: 14px;
+}
+.wb-note-box {
+  margin: 10px 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--gy-radius-sm);
+  border: 1px solid var(--gy-line);
+  background: var(--gy-surface-soft);
+}
+.wb-note-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.wb-note-box-head strong {
+  font-size: 13px;
+  color: var(--gy-ink);
+}
+.wb-note-status {
+  font-size: 11.5px;
+  color: var(--gy-muted);
+}
+.wb-note-input {
+  width: 100%;
+  min-height: 54px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--gy-line);
+  background: var(--gy-surface);
+  color: var(--gy-ink);
+  font: 400 13.5px/1.45 var(--gy-sans);
+  resize: vertical;
+  box-sizing: border-box;
+}
+.wb-note-input:focus {
+  outline: none;
+  border-color: var(--gy-gold);
+}
+.wb-note-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--gy-star-soft);
+  color: var(--gy-star);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* 可點擊騎師／練馬師按鈕 */
+.wb-person-link {
+  display: inline;
+  padding: 0 2px;
+  border: 0;
+  border-bottom: 1px dotted var(--gy-gold);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.wb-person-link:hover {
+  color: var(--gy-brand);
+  border-bottom-style: solid;
+}
+
+/* 單場與彈窗上/下切換按鈕列 */
+.wb-race-nav-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.wb-step-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.wb-sheet-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 單場雙核迷你條 */
+.wb-runner-dual-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--gy-surface-soft);
+  border: 1px solid var(--gy-line-soft);
+  font-size: 12px;
+}
+.wb-runner-dual-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.wb-runner-dual-item.is-v10 strong {
+  color: var(--gy-v10-accent);
+}
+.wb-runner-dual-item .wb-prob-track {
+  width: 54px;
+}
+
+/* 搜尋與騎練彈窗 */
+.wb-search-dialog,
+.wb-person-dialog {
+  width: min(680px, calc(100vw - 24px));
+  max-height: min(84vh, 760px);
+  padding: 0;
+  border: 1px solid var(--gy-line-strong);
+  border-radius: var(--gy-radius-md);
+  background: var(--gy-surface-elevated);
+  color: var(--gy-ink);
+  box-shadow: var(--gy-shadow-lg);
+}
+.wb-modal-sheet {
+  display: flex;
+  flex-direction: column;
+  max-height: min(84vh, 760px);
+}
+.wb-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--gy-line);
+}
+.wb-modal-head h2 {
+  margin: 0;
+  font: 700 18px/1.3 var(--gy-serif);
+}
+.wb-search-input-wrap {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--gy-line-soft);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.wb-search-input {
+  flex: 1 1 auto;
+  min-height: 42px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--gy-line-strong);
+  background: var(--gy-surface);
+  color: var(--gy-ink);
+  font-size: 15px;
+}
+.wb-search-input:focus {
+  outline: none;
+  border-color: var(--gy-gold);
+}
+.wb-modal-body {
+  padding: 12px 16px 16px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+.wb-search-group-title {
+  margin: 10px 0 6px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--gy-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.wb-search-group-title:first-child {
+  margin-top: 0;
+}
+.wb-search-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wb-search-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--gy-line-soft);
+  background: var(--gy-surface);
+  color: var(--gy-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.wb-search-row:hover {
+  border-color: var(--gy-gold);
+  background: var(--gy-surface-soft);
+}
+.wb-search-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.wb-search-row-main strong {
+  font-size: 14px;
+}
+.wb-search-row-main small {
+  font-size: 12px;
+  color: var(--gy-ink-soft);
+}
+.wb-search-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 700;
+}
+.wb-person-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.wb-person-kpi {
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--gy-line-soft);
+  background: var(--gy-surface-soft);
+  text-align: center;
+}
+.wb-person-kpi span {
+  display: block;
+  font-size: 11px;
+  color: var(--gy-muted);
+}
+.wb-person-kpi strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--gy-ink);
+}
+
+@media (max-width: 820px) {
+  .wb-command-hero {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .wb-person-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .wb-search-label,
+  .wb-kbd {
+    display: none;
+  }
+  .wb-race-rail-inner {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+}
+@media (max-width: 560px) {
+  .wb-overview-tabs {
+    gap: 4px;
+    padding: 4px;
+  }
+  .wb-overview-tab {
+    flex: 1 1 0;
+    flex-direction: column;
+    font-size: 12.5px;
+    line-height: 1.2;
+    padding: 6px 4px;
+    gap: 2px;
+  }
+  .wb-overview-tab .wb-tab-badge {
+    font-size: 10.5px;
+    padding: 1px 6px;
+  }
+  .wb-rail-refresh-btn span {
+    display: none;
+  }
+}

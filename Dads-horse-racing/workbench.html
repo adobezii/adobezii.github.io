@@ -9,8 +9,8 @@
   <script src="assets/js/theme-init.js?v=e75302e2ea"></script>
   <title>谷研 · 賽馬工作台</title>
   <meta name="description" content="以綵衣、馬名及模型三駒快速閱讀香港賽馬排位馬簿">
-  <link rel="stylesheet" href="assets/css/guayan-tokens.css?v=6d8cd94f33">
-  <link rel="stylesheet" href="assets/css/workbench.css?v=d5c84743b3">
+  <link rel="stylesheet" href="assets/css/guayan-tokens.css?v=0891511a1f">
+  <link rel="stylesheet" href="assets/css/workbench.css?v=d18813531f">
   <link rel="stylesheet" href="assets/css/pool-panel.css?v=d4452089f7">
 </head>
 <body>
@@ -43,6 +43,9 @@
         </nav>
 
         <div class="wb-topbar-tools">
+          <button class="wb-icon-button wb-search-trigger" type="button" data-wb-action="open-search" aria-label="全日快速搜尋（快捷鍵 /）" title="搜尋馬匹、騎師或練馬師（/）">
+            <span aria-hidden="true">⌕</span><span class="wb-search-label">搜尋</span><kbd class="wb-kbd">/</kbd>
+          </button>
           <label class="wb-date-picker" for="wb-meeting-select">
             <span>賽日</span>
             <select id="wb-meeting-select" aria-label="選擇賽日"></select>
@@ -69,6 +72,8 @@
       </div>
     </header>
 
+    <nav class="wb-race-rail" id="wb-race-rail" aria-label="賽日場次指揮條" hidden></nav>
+
     <main class="wb-main" id="workbench-main" tabindex="-1">
       <div class="wb-loading" role="status">
         <span class="wb-spinner" aria-hidden="true"></span>
@@ -79,6 +84,8 @@
 
   <dialog class="wb-dialog wb-runner-dialog" id="wb-runner-dialog" closedby="any" aria-labelledby="wb-runner-title"></dialog>
   <dialog class="wb-dialog wb-import-dialog" id="wb-import-dialog" closedby="any" aria-labelledby="wb-import-title"></dialog>
+  <dialog class="wb-dialog wb-search-dialog" id="wb-search-dialog" closedby="any" aria-labelledby="wb-search-title"></dialog>
+  <dialog class="wb-dialog wb-person-dialog" id="wb-person-dialog" closedby="any" aria-labelledby="wb-person-title"></dialog>
   <div class="wb-toast" id="wb-toast" role="status" aria-live="polite"></div>
   <noscript>
     <p class="wb-noscript">此工作台需要 JavaScript 才能顯示賽事資料，請開啟瀏覽器的 JavaScript。</p>
@@ -90,8 +97,8 @@
   <script src="assets/js/ranking.js?v=d798de136c"></script>
   <script src="assets/js/barrier-trials.js?v=f9759c110e"></script>
   <script src="assets/js/model-view.js?v=a51842c1ab"></script>
-  <script src="assets/js/betting-advice.js?v=1d281b6b03"></script>
+  <script src="assets/js/betting-advice.js?v=8d42634911"></script>
   <script src="assets/js/pool-panel.js?v=9768eeb6c1"></script>
-  <script src="assets/js/workbench.js?v=0c7acda889"></script>
+  <script src="assets/js/workbench.js?v=b2a9350a0d"></script>
 </body>
 </html>

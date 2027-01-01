@@ -35,9 +35,16 @@
     raceMode: "cards",
     sort: "model",
     picksOnly: false,
+    starredOnly: false,
     tab: "profile",
     trialWindowDays: 60,
     overviewFilter: "all",
+    overviewTab: "races",
+    raceFilter: "all",
+    hasMarketLatest: false,
+    lastMarketRefreshAt: null,
+    shortlist: {},
+    shortlistLoadedDate: null,
     lastError: null,
     advice: {
       budget: 500,
@@ -54,12 +61,24 @@
 
   const main = document.getElementById("workbench-main");
   const select = document.getElementById("wb-meeting-select");
+  const rawRaceRail = document.getElementById("wb-race-rail");
+  const raceRail = rawRaceRail && rawRaceRail !== main ? rawRaceRail : null;
   const runnerDialog = document.getElementById("wb-runner-dialog");
   const importDialog = document.getElementById("wb-import-dialog");
+  const rawSearchDialog = document.getElementById("wb-search-dialog");
+  const searchDialog = rawSearchDialog && rawSearchDialog !== main && rawSearchDialog !== runnerDialog ? rawSearchDialog : null;
+  const rawPersonDialog = document.getElementById("wb-person-dialog");
+  const personDialog = rawPersonDialog && rawPersonDialog !== main && rawPersonDialog !== runnerDialog ? rawPersonDialog : null;
   const toast = document.getElementById("wb-toast");
   let toastTimer = null;
   let dbPromise = null;
   let modelCache = new Map();
+  let adviceRawCache = null;
+  let adviceSettledCache = null;
+  let marketWinCache = new WeakMap();
+  let searchIndexCache = new WeakMap();
+  let lazyAssetPromises = new Map();
+  let countdownTimer = null;
   let lastFocus = null;
   let meetingLoadSequence = 0;
   let requestedDate = DEFAULT_DATE;
@@ -573,6 +592,16 @@
   }
 
   let scheduleAdvice, liveMarketReloadPromise = null, liveMarketReloadCounter = 0;
+  function invalidateAdviceCache() {
+    adviceRawCache = null;
+    adviceSettledCache = null;
+    marketWinCache = new WeakMap();
+  }
+  function isMeetingFullySettled() {
+    const races = state.meeting?.races;
+    if (!Array.isArray(races) || !races.length) return false;
+    return races.every((r) => Boolean(postraceForRace(r.no)));
+  }
   function loadFreshMarketScript(src) {
     return new Promise((resolve) => {
       let script;
@@ -592,8 +621,11 @@
   function reloadLiveMarketAssets(date, sequence) {
     if (liveMarketReloadPromise) return liveMarketReloadPromise;
     const stamp = `${Date.now()}-${++liveMarketReloadCounter}`;
+    const useLatest = Boolean(state.hasMarketLatest);
     const targets = {
-      context: `assets/data/context-${date}.js?live=${stamp}`,
+      context: useLatest
+        ? `assets/data/market-latest-${date}.js?live=${stamp}`
+        : `assets/data/context-${date}.js?live=${stamp}`,
       oddsFlow: `assets/data/odds-flow-${date}.js?live=${stamp}`,
       liveAdjust: `assets/data/live-adjust-${date}.js?live=${stamp}`,
     };
@@ -603,29 +635,46 @@
         const loaded = Object.fromEntries(results);
         let applied = false;
         const expectedId = state.meeting?.source?.meetingId;
-        if (loaded.context && window.MARKET_CONTEXT?.meetingId === expectedId) {
-          state.context = window.MARKET_CONTEXT;
-          applied = true;
+        if (loaded.context) {
+          const nextCtx = useLatest
+            ? window.MARKET_LATEST_REGISTRY?.[date]?.marketContext
+            : window.MARKET_CONTEXT;
+          if (nextCtx?.meetingId === expectedId) {
+            state.context = nextCtx;
+            applied = true;
+          }
         }
         const nextFlow = window.ODDS_FLOW_REGISTRY?.[date];
         if (loaded.oddsFlow && nextFlow) { state.oddsFlow = nextFlow; applied = true; }
         const nextAdjust = window.LIVE_ADJUST_REGISTRY?.[date];
         if (loaded.liveAdjust && nextAdjust) { state.liveAdjust = nextAdjust; applied = true; }
+        if (applied) {
+          state.lastMarketRefreshAt = Date.now();
+          invalidateAdviceCache();
+        }
         return applied;
       })
       .catch(() => false)
       .finally(() => { liveMarketReloadPromise = null; });
     return liveMarketReloadPromise;
   }
-  function refreshLiveAdvice() {
+  function refreshLiveAdvice({ force = false } = {}) {
     if (!state.meeting) return;
     const sequence = meetingLoadSequence, date = state.date;
-    const reload = state.sourceKind === "packaged" && typeof location !== "undefined" && /^https?:$/.test(location.protocol);
+    const reload = state.sourceKind === "packaged"
+      && typeof location !== "undefined"
+      && /^https?:$/.test(location.protocol)
+      && (force || !isMeetingFullySettled());
     const paint = () => {
       if (sequence !== meetingLoadSequence || state.date !== date || !state.meeting) return;
+      invalidateAdviceCache();
       const edit = document.activeElement;
       const draft = edit?.id === "wb-advice-budget" ? edit.value : null;
-      render();
+      if (state.view === "overview" && main?.querySelector?.("[data-wb-advice-slot]")) {
+        refreshAdviceInPlace();
+      } else {
+        render();
+      }
       if (draft !== null) {
         const field = document.getElementById("wb-advice-budget");
         if (field) {
@@ -633,51 +682,168 @@
           field.focus({ preventScroll: true });
         }
       }
-      if (runnerDialog.open) renderRunnerDialog(true);
+      if (runnerDialog?.open) renderRunnerDialog(true);
     };
     if (!reload) { paint(); return; }
     return reloadLiveMarketAssets(date, sequence).then(paint);
+  }
+
+  function disabledIdsSignature(map) {
+    if (!map || typeof map !== "object") return "";
+    const keys = Object.keys(map).filter((k) => map[k]).sort();
+    return keys.join(",");
   }
 
   function computeBettingAdvice() {
     const engine = window.GuayanBettingAdvice;
     const liveReload = typeof location !== "undefined" && /^https?:$/.test(location.protocol);
     scheduleAdvice ??= engine?.createAdviceRefresh?.(window, refreshLiveAdvice, liveReload
-      ? { retryMs: 15000, enabled: () => state.sourceKind === "packaged" && state.date === todayHkDate() }
+      ? { retryMs: 15000, enabled: () => state.sourceKind === "packaged" && state.date === todayHkDate() && !isMeetingFullySettled() }
       : undefined);
     if (!engine?.prepareUiAdviceInput || !state.meeting?.races?.length || state.meeting.source?.meetingDate !== state.date) return null;
     ensureAdvicePrefsLoaded();
-    const input = engine.prepareUiAdviceInput({
-      date: state.date,
-      decisionAt: state.decisionAt,
-      meeting: state.meeting,
-      v9: state.v9,
-      v10Shadow: state.v10Shadow,
-      v991: window.V991_PROSPECTIVE_REGISTRY?.[state.date] || null,
-      context: state.context,
-      liveAdjust: state.liveAdjust,
-      oddsFlow: state.oddsFlow,
-      conditionPrep: state.conditionPrep,
-    });
-    if (!input) {
-      scheduleAdvice?.(null);
-      return null;
+    const v991 = window.V991_PROSPECTIVE_REGISTRY?.[state.date] || null;
+    const nowMs = Date.now();
+    const isLiveClock = state.decisionAt === undefined && state.date >= todayHkDate();
+    const snapsArr = state.context?.snapshots;
+    const snapsLen = Array.isArray(snapsArr) ? snapsArr.length : -1;
+    const snapsFirst = snapsLen > 0 ? snapsArr[0] : null;
+    const snapsLast = snapsLen > 0 ? snapsArr[snapsLen - 1] : null;
+    const snapsFirstOdds = snapsFirst ? (snapsFirst.odds ?? snapsFirst.decimalOdds ?? snapsFirst.quote?.priceQuote?.dividendCents ?? null) : null;
+    const v9ProbSig = Array.isArray(state.v9?.races)
+      ? state.v9.races.map((r) => (r?.probabilities ? Object.keys(r.probabilities).length : 0)).join(",")
+      : "";
+    const rawKeyMatches = Boolean(
+      adviceRawCache
+      && adviceRawCache.date === state.date
+      && adviceRawCache.decisionAt === state.decisionAt
+      && adviceRawCache.meeting === state.meeting
+      && adviceRawCache.v9 === state.v9
+      && adviceRawCache.v9ProbSig === v9ProbSig
+      && adviceRawCache.v10Shadow === state.v10Shadow
+      && adviceRawCache.v991 === v991
+      && adviceRawCache.context === state.context
+      && adviceRawCache.snapsArr === snapsArr
+      && adviceRawCache.snapsLen === snapsLen
+      && adviceRawCache.snapsFirst === snapsFirst
+      && adviceRawCache.snapsLast === snapsLast
+      && adviceRawCache.snapsFirstOdds === snapsFirstOdds
+      && adviceRawCache.liveAdjust === state.liveAdjust
+      && adviceRawCache.oddsFlow === state.oddsFlow
+      && adviceRawCache.conditionPrep === state.conditionPrep
+      && adviceRawCache.minRaces === state.advice.minRaces
+      && (!isLiveClock || (nowMs >= adviceRawCache.cachedAtMs && nowMs < adviceRawCache.validUntilMs))
+    );
+
+    let input, rawPlan, previewBase;
+    if (rawKeyMatches) {
+      ({ input, rawPlan, previewBase } = adviceRawCache);
+    } else {
+      input = engine.prepareUiAdviceInput({
+        date: state.date,
+        decisionAt: state.decisionAt,
+        meeting: state.meeting,
+        v9: state.v9,
+        v10Shadow: state.v10Shadow,
+        v991,
+        context: state.context,
+        liveAdjust: state.liveAdjust,
+        oddsFlow: state.oddsFlow,
+        conditionPrep: state.conditionPrep,
+      });
+      if (!input) {
+        adviceRawCache = null;
+        adviceSettledCache = null;
+        scheduleAdvice?.(null);
+        return null;
+      }
+      rawPlan = engine.buildMeetingAdvicePlan(input, { minPlayableRaces: state.advice.minRaces });
+      scheduleAdvice?.(input.decisionAt === undefined ? rawPlan : null);
+      let validUntilMs = Infinity;
+      if (isLiveClock) {
+        const nextRefreshIso = rawPlan?.quoteFreshness?.nextRefreshAt || rawPlan?.nextRefreshAt;
+        const nextRefreshMs = nextRefreshIso ? Date.parse(nextRefreshIso) : NaN;
+        validUntilMs = Number.isFinite(nextRefreshMs)
+          ? Math.max(nowMs + 50, Math.min(nextRefreshMs, nowMs + 5000))
+          : nowMs + 1000;
+      }
+      previewBase = null;
+      adviceRawCache = {
+        date: state.date,
+        decisionAt: state.decisionAt,
+        meeting: state.meeting,
+        v9: state.v9,
+        v9ProbSig,
+        v10Shadow: state.v10Shadow,
+        v991,
+        context: state.context,
+        snapsArr,
+        snapsLen,
+        snapsFirst,
+        snapsLast,
+        snapsFirstOdds,
+        liveAdjust: state.liveAdjust,
+        oddsFlow: state.oddsFlow,
+        conditionPrep: state.conditionPrep,
+        minRaces: state.advice.minRaces,
+        cachedAtMs: nowMs,
+        validUntilMs,
+        input,
+        rawPlan,
+        previewBase,
+      };
+      adviceSettledCache = null;
     }
-    const rawPlan = engine.buildMeetingAdvicePlan(input, { minPlayableRaces: state.advice.minRaces });
-    scheduleAdvice?.(input.decisionAt === undefined ? rawPlan : null);
+
+    const disabledSig = disabledIdsSignature(state.advice.disabledIds);
+    if (
+      adviceSettledCache
+      && adviceSettledCache.rawPlan === rawPlan
+      && adviceSettledCache.budget === state.advice.budget
+      && adviceSettledCache.mode === state.advice.mode
+      && adviceSettledCache.disabledSig === disabledSig
+      && adviceSettledCache.postrace === state.postrace
+    ) {
+      return adviceSettledCache.settled;
+    }
+
     const allocated = engine.allocateStakes(rawPlan, {
       totalBudget: state.advice.budget,
       mode: state.advice.mode,
       disabledIds: state.advice.disabledIds,
     });
     const settled = engine.settleAdvicePlan(allocated, state.postrace);
-    const snapshotPreview = typeof engine.buildSnapshotPreviewPlan === "function"
-      ? engine.buildSnapshotPreviewPlan(input, {
+    let snapshotPreview = null;
+    if (typeof engine.buildSnapshotPreviewPlan === "function") {
+      if (
+        adviceRawCache?.previewCache
+        && adviceRawCache.previewCache.budget === state.advice.budget
+        && adviceRawCache.previewCache.mode === state.advice.mode
+      ) {
+        snapshotPreview = adviceRawCache.previewCache.result;
+      } else {
+        snapshotPreview = engine.buildSnapshotPreviewPlan(input, {
           totalBudget: state.advice.budget,
           mode: state.advice.mode,
-        })
-      : null;
+        });
+        if (adviceRawCache) {
+          adviceRawCache.previewCache = {
+            budget: state.advice.budget,
+            mode: state.advice.mode,
+            result: snapshotPreview,
+          };
+        }
+      }
+    }
     if (snapshotPreview) settled.snapshotPreview = snapshotPreview;
+    adviceSettledCache = {
+      rawPlan,
+      budget: state.advice.budget,
+      mode: state.advice.mode,
+      disabledSig,
+      postrace: state.postrace,
+      settled,
+    };
     return settled;
   }
 
@@ -1088,12 +1254,28 @@
   }
 
   function marketWinMapForRace(raceNo, advicePlan) {
+    const cacheKey = advicePlan || state.context;
+    if (cacheKey && typeof cacheKey === "object") {
+      let byRace = marketWinCache.get(cacheKey);
+      if (byRace?.has(Number(raceNo))) return byRace.get(Number(raceNo));
+    }
+    const storeResult = (result) => {
+      if (cacheKey && typeof cacheKey === "object") {
+        let byRace = marketWinCache.get(cacheKey);
+        if (!byRace) {
+          byRace = new Map();
+          marketWinCache.set(cacheKey, byRace);
+        }
+        byRace.set(Number(raceNo), result);
+      }
+      return result;
+    };
     const eng = window.GuayanBettingAdvice;
     const book = eng?.adviceMarketForRace?.(state, raceNo, advicePlan);
-    if (book) return eng.buildPoolMarketMap(book.context, raceNo, "WIN", 1);
+    if (book) return storeResult(eng.buildPoolMarketMap(book.context, raceNo, "WIN", 1));
     // Standalone archive view without the engine: display only, never a live fallback.
     if (state.decisionAt !== undefined || !state.date ||
-        state.date >= new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)) return null;
+        state.date >= new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)) return storeResult(null);
     const quotes = new Map();
     for (const snap of state.context?.snapshots || []) {
       if (Number(snap.raceNo) !== raceNo || snap.pool !== "WIN" || snap.status !== "available") continue;
@@ -1106,7 +1288,7 @@
       if (!quotes.has(no) || ts >= quotes.get(no).ts) quotes.set(no, { ts, odds });
     }
     const sum = [...quotes.values()].reduce((total, q) => total + 1 / q.odds, 0);
-    return new Map([...quotes].map(([no, { odds }]) => [no, { odds, implied: (1 / odds) / sum }]));
+    return storeResult(new Map([...quotes].map(([no, { odds }]) => [no, { odds, implied: (1 / odds) / sum }])));
   }
 
   function marketWinFor(raceNo, horseNo) {
@@ -1588,6 +1770,49 @@
     if (route.runnerNo) openRunner(route.raceNo, route.runnerNo, route.tab);
   }
 
+  function ensureLazyAsset(kind, date, sequence) {
+    if (!date) return Promise.resolve(false);
+    const cacheKey = `${kind}:${date}`;
+    if (lazyAssetPromises.has(cacheKey)) return lazyAssetPromises.get(cacheKey);
+    const src = kind === "poolSignals"
+      ? `assets/data/pool-signals-${date}.js`
+      : `assets/data/barrier-trials-${date}.js`;
+    const opts = kind === "poolSignals" ? { live: true, date } : { live: false, date };
+    const promise = optionalScript(src, opts).then((loaded) => {
+      if (sequence !== meetingLoadSequence || state.date !== date) return false;
+      if (kind === "poolSignals") {
+        const next = window.POOL_SIGNALS_REGISTRY?.[date] || null;
+        if (next && next !== state.poolSignals) {
+          state.poolSignals = next;
+          if (state.view === "race" && poolPanelHandle?.update) poolPanelHandle.update(next);
+          else if (state.view === "race") mountPoolPanelForCurrentRace();
+        }
+      } else if (kind === "barrierTrials") {
+        const next = window.BARRIER_TRIALS_REGISTRY?.[date] || null;
+        if (next && next !== state.barrierTrials) {
+          state.barrierTrials = next;
+          if (runnerDialog?.open) renderRunnerDialog();
+          else if (state.view === "race") render();
+        }
+      }
+      return loaded;
+    });
+    lazyAssetPromises.set(cacheKey, promise);
+    return promise;
+  }
+
+  function scheduleIdlePrefetch(date, sequence) {
+    const run = () => {
+      if (sequence !== meetingLoadSequence || state.date !== date) return;
+      ensureLazyAsset("poolSignals", date, sequence);
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(run, { timeout: 2500 });
+    } else if (typeof setTimeout === "function") {
+      setTimeout(run, 1200);
+    }
+  }
+
   async function loadMeeting(date) {
     const loadSequence = ++meetingLoadSequence;
     requestedDate = date;
@@ -1598,17 +1823,26 @@
     state.v10Shadow = null;
     state.liveAdjust = null;
     state.oddsFlow = null;
+    state.poolSignals = null;
     state.conditionPrep = null;
     state.postrace = null;
     state.context = null;
+    state.hasMarketLatest = false;
+    state.lastMarketRefreshAt = null;
+    state.overviewTab = "races";
+    state.raceFilter = "all";
+    state.starredOnly = false;
+    state.shortlistLoadedDate = null;
     shareSelection = null;
     numbersOnly = false;
     state.overviewFilter = "all";
     state.lastError = null;
     renderLoading("正在整理馬簿資料…");
     modelCache = new Map();
+    lazyAssetPromises = new Map();
+    invalidateAdviceCache();
+    if (raceRail) raceRail.hidden = true;
     delete window.POOL_SIGNALS_REGISTRY?.[date];
-    const poolSignalsPromise = optionalScript(`assets/data/pool-signals-${date}.js`, { live: true, date });
     const imported = await getImported(date);
     if (loadSequence !== meetingLoadSequence) return;
     const manifest = window.MEETINGS_MANIFEST?.meetings?.find(item => (item.date === date));
@@ -1623,8 +1857,6 @@
       }
     }
     if (importedMeeting) {
-      await poolSignalsPromise;
-      if (loadSequence !== meetingLoadSequence) return;
       state.date = date;
       state.meeting = importedMeeting;
       state.officialGear = null;
@@ -1632,12 +1864,14 @@
       state.poolSignals = window.POOL_SIGNALS_REGISTRY?.[date] || null;
       state.racebook = imported.racebook || null;
       state.sourceKind = "imported";
+      ensureShortlistLoaded();
       const route = routeFromHash();
       state.view = route.view;
       state.raceNo = route.raceNo || null;
       fillSelect();
       rememberDate(date);
       render();
+      if (route.view === "race") ensureLazyAsset("poolSignals", date, loadSequence);
       if (route.runnerNo) openRunner(route.raceNo, route.runnerNo, route.tab);
       return;
     }
@@ -1653,26 +1887,40 @@
     delete window.CONDITION_PREP_REGISTRY?.[date];
     delete window.BARRIER_TRIALS_REGISTRY?.[date];
     delete window.ADVICE_SHADOW_REGISTRY?.[date];
+    delete window.MARKET_LATEST_REGISTRY?.[date];
     if (window.MARKET_CONTEXT?.meetingId?.startsWith(`${date}-`) === false) {
       delete window.MARKET_CONTEXT;
     }
 
-    // 階段 1：主賽日與所有輕量 overlay 全並行載入；大型盤口 context 同步開跑但不阻塞首屏
-    let contextSettled = !manifest.hasContext;
-    const contextPromise = manifest.hasContext
-      ? optionalScript(`assets/data/context-${date}.js`, { live: true, date }).finally(() => {
+    // 階段 1：優先載入輕量 market-latest-<date>.js（僅數百 KB，零阻塞首屏）；無輕量檔才背景下載完整 context-<date>.js
+    const wantMarketLatest = Boolean(manifest.hasMarketLatest);
+    let contextSettled = !manifest.hasContext || wantMarketLatest;
+    let contextPromise = Promise.resolve(false);
+    if (manifest.hasContext && !wantMarketLatest) {
+      contextPromise = optionalScript(`assets/data/context-${date}.js`, { live: true, date }).finally(() => {
         contextSettled = true;
-      })
-      : Promise.resolve(false);
+      });
+    }
 
     const stage1Tasks = [
-      poolSignalsPromise,
       loadScript(scriptUrl(`assets/data/meeting-${date}.js`, { live: false, date })),
       optionalScript(`assets/data/racebook-${date}.js`, { live: false, date }),
       optionalScript(`assets/data/condition-prep-${date}.js`, { live: false, date }),
       optionalScript(`assets/data/barrier-trials-${date}.js`, { live: false, date }),
       optionalScript(`assets/data/postrace-${date}.js`, { live: true, date }),
     ];
+    if (wantMarketLatest) {
+      stage1Tasks.push(
+        optionalScript(`assets/data/market-latest-${date}.js`, { live: true, date }).then((ok) => {
+          if (ok && window.MARKET_LATEST_REGISTRY?.[date]?.marketContext) return true;
+          contextSettled = false;
+          contextPromise = optionalScript(`assets/data/context-${date}.js`, { live: true, date }).finally(() => {
+            contextSettled = true;
+          });
+          return false;
+        }),
+      );
+    }
     if (manifest.hasOfficialGear) {
       stage1Tasks.push(optionalScript(`assets/data/official-gear-${date}.js`, { live: false, date }));
     }
@@ -1700,10 +1948,15 @@
     const meeting = window.MEETING_REGISTRY?.[date];
     if (!meeting || meeting.source?.meetingDate !== date) throw new Error("賽日資料不符，已停止載入。");
 
-    if (contextSettled) {
+    if (contextSettled && !wantMarketLatest) {
       await contextPromise;
       if (loadSequence !== meetingLoadSequence) return;
     }
+
+    const latestPack = window.MARKET_LATEST_REGISTRY?.[date];
+    const latestMarket = latestPack?.marketContext?.meetingId === meeting.source?.meetingId
+      ? latestPack.marketContext
+      : null;
 
     state.date = date;
     state.meeting = meeting;
@@ -1717,8 +1970,12 @@
     state.conditionPrep = window.CONDITION_PREP_REGISTRY?.[date] || null;
     state.barrierTrials = window.BARRIER_TRIALS_REGISTRY?.[date] || null;
     state.postrace = window.POSTRACE_DATA?.date === date ? window.POSTRACE_DATA : null;
-    state.context = window.MARKET_CONTEXT?.meetingId === meeting.source?.meetingId ? window.MARKET_CONTEXT : null;
+    state.hasMarketLatest = Boolean(latestMarket);
+    state.context = latestMarket
+      || (window.MARKET_CONTEXT?.meetingId === meeting.source?.meetingId ? window.MARKET_CONTEXT : null);
+    state.lastMarketRefreshAt = state.context ? Date.now() : null;
     state.sourceKind = "packaged";
+    ensureShortlistLoaded();
     if (imported) {
       notify('匯入馬簿的場次資料無效，已改用同日內建資料。原記錄已保留。');
     }
@@ -1728,15 +1985,23 @@
     fillSelect();
     rememberDate(date);
     render();
+    if (route.view === "race" || route.runnerNo) {
+      ensureLazyAsset("barrierTrials", date, loadSequence);
+      if (route.view === "race") ensureLazyAsset("poolSignals", date, loadSequence);
+    } else {
+      scheduleIdlePrefetch(date, loadSequence);
+    }
     if (route.runnerNo) openRunner(route.raceNo, route.runnerNo, route.tab);
 
-    // 階段 2：若大型 context-*.js 仍在背景下載，完成後即時補繪盤口與投注建議
+    // 階段 2：若無輕量檔且完整 context-*.js 仍在背景下載，完成後即時補繪盤口與投注建議
     if (!contextSettled) {
       contextPromise.then(() => {
         if (loadSequence !== meetingLoadSequence || state.date !== date) return;
         const nextContext = window.MARKET_CONTEXT?.meetingId === meeting.source?.meetingId ? window.MARKET_CONTEXT : null;
         if (nextContext && nextContext !== state.context) {
           state.context = nextContext;
+          state.lastMarketRefreshAt = Date.now();
+          invalidateAdviceCache();
           render();
         }
       });
@@ -2078,16 +2343,725 @@
     </section>`;
   }
 
+  /* ── 個人心水星標與賽日筆記（localStorage，純本機輔助，不影響正式注碼） ── */
+  function shortlistStorageKey(date) {
+    return `guayan-shortlist-v1:${date || ""}`;
+  }
+
+  function shortlistKey(raceNo, horseNo) {
+    return `${Number(raceNo)}-${Number(horseNo)}`;
+  }
+
+  function ensureShortlistLoaded() {
+    if (!state.date || state.shortlistLoadedDate === state.date) return;
+    state.shortlistLoadedDate = state.date;
+    state.shortlist = {};
+    try {
+      const raw = localStorage.getItem(shortlistStorageKey(state.date));
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (!/^\d+-\d+$/.test(k) || !v || typeof v !== "object") continue;
+          const starred = Boolean(v.starred);
+          const note = typeof v.note === "string" ? v.note.slice(0, 300) : "";
+          if (starred || note.trim()) {
+            state.shortlist[k] = { starred, note, updatedAt: Number(v.updatedAt) || Date.now() };
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  function saveShortlist() {
+    if (!state.date) return;
+    try {
+      const clean = {};
+      for (const [k, v] of Object.entries(state.shortlist || {})) {
+        if (v && (v.starred || String(v.note || "").trim())) clean[k] = v;
+      }
+      if (Object.keys(clean).length) {
+        localStorage.setItem(shortlistStorageKey(state.date), JSON.stringify(clean));
+      } else {
+        localStorage.removeItem(shortlistStorageKey(state.date));
+      }
+    } catch (_) {}
+  }
+
+  function isRunnerStarred(raceNo, horseNo) {
+    ensureShortlistLoaded();
+    return Boolean(state.shortlist?.[shortlistKey(raceNo, horseNo)]?.starred);
+  }
+
+  function runnerNoteFor(raceNo, horseNo) {
+    ensureShortlistLoaded();
+    return String(state.shortlist?.[shortlistKey(raceNo, horseNo)]?.note || "");
+  }
+
+  function starredRunnerCount() {
+    ensureShortlistLoaded();
+    return Object.values(state.shortlist || {}).filter((item) => item?.starred).length;
+  }
+
+  function toggleRunnerStar(raceNo, horseNo) {
+    ensureShortlistLoaded();
+    const key = shortlistKey(raceNo, horseNo);
+    const prev = state.shortlist[key] || { starred: false, note: "" };
+    const nextStarred = !prev.starred;
+    if (nextStarred || String(prev.note || "").trim()) {
+      state.shortlist[key] = { ...prev, starred: nextStarred, updatedAt: Date.now() };
+    } else {
+      delete state.shortlist[key];
+    }
+    saveShortlist();
+    return nextStarred;
+  }
+
+  function setRunnerNote(raceNo, horseNo, rawText) {
+    ensureShortlistLoaded();
+    const key = shortlistKey(raceNo, horseNo);
+    const note = String(rawText ?? "").slice(0, 300);
+    const prev = state.shortlist[key] || { starred: false, note: "" };
+    if (prev.starred || note.trim()) {
+      state.shortlist[key] = { ...prev, note, updatedAt: Date.now() };
+    } else {
+      delete state.shortlist[key];
+    }
+    saveShortlist();
+    return note;
+  }
+
+  function formatShortlistText({ includeAdvice = false } = {}) {
+    ensureShortlistLoaded();
+    const meeting = state.meeting;
+    if (!meeting?.races?.length) return "";
+    const lines = [`★ ${state.date} ${venueName(meeting)} · 個人心水筆記`];
+    let count = 0;
+    for (const race of meeting.races) {
+      const items = [];
+      for (const entry of (race.entries || [])) {
+        const no = runnerNumber(entry);
+        const rec = state.shortlist[shortlistKey(race.no, no)];
+        if (!rec || (!rec.starred && !String(rec.note || "").trim())) continue;
+        count += 1;
+        const v10 = v10For(race.no, no);
+        const v9 = v9For(race.no, no);
+        const probs = [];
+        if (v10) probs.push(`${v10Label()} ${formatPercent(v10.pWin)}`);
+        if (v9) probs.push(`V9.0 ${formatPercent(v9.pWin)}`);
+        const noteTxt = String(rec.note || "").trim();
+        items.push(`  ${rec.starred ? "★" : "✎"} #${no} ${runnerName(entry)}${probs.length ? `（${probs.join(" / ")}）` : ""}${noteTxt ? ` — ${noteTxt}` : ""}`);
+      }
+      if (items.length) {
+        lines.push(`R${race.no} ${raceTime(race) || ""}`.trim());
+        lines.push(...items);
+      }
+    }
+    if (!count) return "";
+    if (includeAdvice) {
+      const plan = computeBettingAdvice();
+      const slip = plan && window.GuayanBettingAdvice?.formatAdviceSlipText
+        ? window.GuayanBettingAdvice.formatAdviceSlipText(plan)
+        : "";
+      if (slip) lines.push("", "──────────", slip);
+    }
+    return lines.join("\n");
+  }
+
+  function starButtonHtml(raceNo, horseNo, { floating = false, label = false } = {}) {
+    const starred = isRunnerStarred(raceNo, horseNo);
+    const key = shortlistKey(raceNo, horseNo);
+    return `<button type="button" class="wb-star-btn${floating ? " is-floating" : ""}" data-wb-action="toggle-star" data-wb-star="${key}" data-race="${raceNo}" data-no="${horseNo}" aria-pressed="${starred}" aria-label="${starred ? "取消心水星標" : "加入個人心水"}">${starred ? "★" : "☆"}${label ? `<span>${starred ? "已加心水" : "加心水"}</span>` : ""}</button>`;
+  }
+
+  function personLinkHtml(role, name) {
+    const clean = String(name || "").trim();
+    if (!clean || clean === "—" || clean === "未提供") return esc(clean || "—");
+    return `<button type="button" class="wb-person-link" data-wb-action="open-person" data-role="${esc(role)}" data-name="${esc(clean)}" title="查看${role === "jockey" ? "騎師" : "練馬師"}今日全部出賽">${esc(clean)}</button>`;
+  }
+
+  /* ── 賽日節奏與固定指揮條（R1–R11 狀態燈、下一場倒數、快捷鍵） ── */
+  function raceEventTimestampMs(race) {
+    if (!race || !state.date) return null;
+    const raw = String(race.eventAt || "").trim();
+    if (raw) {
+      const ms = Date.parse(raw);
+      if (Number.isFinite(ms)) return ms;
+    }
+    const time = String(raceTime(race) || "").trim();
+    const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(time);
+    if (!m) return null;
+    const ms = Date.parse(`${state.date}T${m[1].padStart(2, "0")}:${m[2]}:${m[3] || "00"}+08:00`);
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  function formatCountdownLabel(eventMs, nowMs) {
+    if (!Number.isFinite(eventMs)) return "";
+    const diffMin = Math.round((eventMs - nowMs) / 60000);
+    if (diffMin <= -15) return "待賽果";
+    if (diffMin <= 0) return "即將開跑";
+    if (diffMin < 60) return `${diffMin} 分鐘後`;
+    const hrs = Math.floor(diffMin / 60);
+    const mins = diffMin % 60;
+    return mins ? `${hrs} 小時 ${mins} 分` : `${hrs} 小時後`;
+  }
+
+  function computeMeetingSchedule(advicePlan = null, nowMs = Date.now()) {
+    const races = state.meeting?.races || [];
+    const items = [];
+    let finishedCount = 0;
+    let nextRace = null;
+    for (const race of races) {
+      const no = Number(race.no);
+      const post = postraceForRace(no);
+      const finished = Boolean(post && post.top3.length);
+      if (finished) finishedCount += 1;
+      const eventMs = raceEventTimestampMs(race);
+      const raceBets = advicePlan?.items
+        ? advicePlan.items.filter((x) => Number(x.raceNo) === no && x.enabled && x.stakeHkd > 0)
+        : [];
+      const betStake = raceBets.reduce((s, x) => s + x.stakeHkd, 0);
+      const v9Top1 = top1HorseNoFromRegistry(state.v9, no);
+      const v10Top1 = top1HorseNoFromRegistry(state.v10Shadow, no);
+      const isDivergent = v9Top1 != null && v10Top1 != null && v9Top1 !== v10Top1;
+      const entry = {
+        raceNo: no,
+        timeStr: raceTime(race) || "",
+        eventMs,
+        finished,
+        hasBet: raceBets.length > 0,
+        betCount: raceBets.length,
+        betStake,
+        isDivergent,
+        status: finished ? "finished" : "upcoming",
+      };
+      if (!finished && !nextRace) {
+        nextRace = entry;
+      }
+      items.push(entry);
+    }
+    if (nextRace) nextRace.status = "next";
+    const isToday = state.date === todayHkDate();
+    const countdownText = nextRace
+      ? (isToday && Number.isFinite(nextRace.eventMs) ? formatCountdownLabel(nextRace.eventMs, nowMs) : (nextRace.timeStr || ""))
+      : "全日完賽";
+    return {
+      items,
+      totalCount: items.length,
+      finishedCount,
+      nextRaceNo: nextRace ? nextRace.raceNo : null,
+      nextEventMs: nextRace ? nextRace.eventMs : null,
+      nextCountdownText: countdownText,
+      allFinished: items.length > 0 && finishedCount === items.length,
+    };
+  }
+
+  function renderRaceRail(advicePlan = null) {
+    if (!raceRail) return;
+    if (!state.meeting?.races?.length) {
+      raceRail.hidden = true;
+      return;
+    }
+    const sched = computeMeetingSchedule(advicePlan);
+    const activeRaceNo = (state.view === "race" || state.view === "compare") ? Number(state.raceNo) : null;
+    const pillsHtml = sched.items.map((item) => {
+      const isActive = activeRaceNo === item.raceNo;
+      const dotCls = item.hasBet ? "is-bet" : (item.status === "next" ? "is-next" : (item.finished ? "is-finished" : ""));
+      const cls = [
+        "wb-rail-pill",
+        isActive ? "is-active" : "",
+        item.finished ? "is-finished" : "",
+        item.status === "next" ? "is-next" : "",
+      ].filter(Boolean).join(" ");
+      const titleParts = [`第 ${item.raceNo} 場`, item.timeStr || "待定"];
+      if (item.finished) titleParts.push("已完場");
+      else if (item.status === "next") titleParts.push("下一場");
+      if (item.hasBet) titleParts.push(`正式出擊 HK$${item.betStake}`);
+      return `<button type="button" class="${cls}" data-wb-action="open-race" data-race="${item.raceNo}" title="${esc(titleParts.join(" · "))}" aria-current="${isActive ? "true" : "false"}">
+        <span class="wb-rail-dot ${dotCls}" aria-hidden="true"></span>
+        <span>R${item.raceNo}</span>${item.finished ? '<span aria-hidden="true">✓</span>' : ""}
+      </button>`;
+    }).join("");
+
+    const nextBtnHtml = sched.nextRaceNo
+      ? `<button type="button" class="wb-rail-next-btn" data-wb-action="jump-next-race" title="快捷鍵 n：跳至下一場">
+          <span>下一場 R${sched.nextRaceNo}</span>
+          ${sched.nextCountdownText ? `<span class="wb-rail-countdown" data-wb-countdown>${esc(sched.nextCountdownText)}</span>` : ""}
+        </button>`
+      : `<span class="wb-rail-next-btn" role="status">全日 ${sched.finishedCount}/${sched.totalCount} 完賽</span>`;
+
+    const refreshLabel = state.lastMarketRefreshAt
+      ? formatSnapshotHkTime(new Date(state.lastMarketRefreshAt).toISOString())
+      : (state.hasMarketLatest ? "輕量盤" : "更新");
+
+    raceRail.hidden = false;
+    raceRail.innerHTML = `<div class="wb-race-rail-inner">
+      <div class="wb-rail-pills" role="list">${pillsHtml}</div>
+      <div class="wb-rail-meta">
+        ${nextBtnHtml}
+        ${state.sourceKind === "packaged" && state.context ? `<button type="button" class="wb-rail-refresh-btn" data-wb-action="manual-refresh" title="立即重新拉取最新賠率與臨場異動">↻ <span>${esc(refreshLabel)}</span></button>` : ""}
+      </div>
+    </div>`;
+
+    if (countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+    if (sched.nextRaceNo && state.date === todayHkDate() && typeof setInterval === "function") {
+      countdownTimer = setInterval(() => {
+        if (document.visibilityState === "hidden") return;
+        const node = raceRail?.querySelector?.("[data-wb-countdown]");
+        if (!node || !Number.isFinite(sched.nextEventMs)) return;
+        node.textContent = formatCountdownLabel(sched.nextEventMs, Date.now());
+      }, 30000);
+    }
+  }
+
+  function jumpToNextRace() {
+    const plan = computeBettingAdvice();
+    const sched = computeMeetingSchedule(plan);
+    const targetNo = sched.nextRaceNo || state.meeting?.races?.[0]?.no;
+    if (!targetNo) return;
+    state.view = "race";
+    state.raceNo = Number(targetNo);
+    state.compare = [];
+    setHash(`#race/${state.raceNo}`);
+    render();
+    main?.focus?.({ preventScroll: true });
+  }
+
+  function stepRace(delta) {
+    const races = state.meeting?.races || [];
+    if (!races.length) return;
+    const idx = races.findIndex((r) => Number(r.no) === Number(state.raceNo));
+    const nextIdx = idx < 0 ? 0 : (idx + delta + races.length) % races.length;
+    state.view = "race";
+    state.raceNo = Number(races[nextIdx].no);
+    state.compare = [];
+    setHash(`#race/${state.raceNo}`);
+    render();
+    main?.focus?.({ preventScroll: true });
+  }
+
+  function orderedEntriesForRace(race) {
+    const entries = [...(race?.entries || [])];
+    if (state.sort === "number") entries.sort((a, b) => runnerNumber(a) - runnerNumber(b));
+    else entries.sort((a, b) => {
+      const rankA = modelForRunner(race, a).rank || 999;
+      const rankB = modelForRunner(race, b).rank || 999;
+      return rankA - rankB || runnerNumber(a) - runnerNumber(b);
+    });
+    return entries;
+  }
+
+  function stepRunnerInDialog(delta) {
+    const race = raceByNo(state.raceNo);
+    if (!race) return;
+    const entries = orderedEntriesForRace(race);
+    if (!entries.length) return;
+    const idx = entries.findIndex((e) => runnerNumber(e) === Number(state.runnerNo));
+    const nextIdx = idx < 0 ? 0 : (idx + delta + entries.length) % entries.length;
+    state.runnerNo = runnerNumber(entries[nextIdx]);
+    renderRunnerDialog();
+  }
+
+  /* ── 全日即時搜尋與騎師／練馬師全日出賽卡 ── */
+  function buildMeetingSearchIndex(meeting) {
+    if (!meeting?.races?.length) return { runners: [], jockeys: new Map(), trainers: new Map() };
+    const cached = searchIndexCache.get(meeting);
+    if (cached) return cached;
+    const runners = [];
+    const jockeys = new Map();
+    const trainers = new Map();
+    for (const race of meeting.races) {
+      const rno = Number(race.no);
+      for (const entry of (race.entries || [])) {
+        const no = runnerNumber(entry);
+        const name = String(runnerName(entry) || "");
+        const code = String(runnerValue(entry, "code") || "");
+        const jockey = String(runnerValue(entry, "jockey") || "").trim();
+        const trainer = String(runnerValue(entry, "trainer") || "").trim();
+        const owner = ownerOfRunner(rno, entry);
+        const haystack = `${rno} R${rno} ${no} ${name} ${code} ${jockey} ${trainer} ${owner}`.toLocaleLowerCase();
+        const row = { raceNo: rno, horseNo: no, name, code, jockey, trainer, owner, race, entry, haystack };
+        runners.push(row);
+        if (jockey && jockey !== "—") {
+          if (!jockeys.has(jockey)) jockeys.set(jockey, []);
+          jockeys.get(jockey).push(row);
+        }
+        if (trainer && trainer !== "—") {
+          if (!trainers.has(trainer)) trainers.set(trainer, []);
+          trainers.get(trainer).push(row);
+        }
+      }
+    }
+    const index = { runners, jockeys, trainers };
+    searchIndexCache.set(meeting, index);
+    return index;
+  }
+
+  function searchMeeting(rawQuery) {
+    const index = buildMeetingSearchIndex(state.meeting);
+    const q = String(rawQuery || "").trim().toLocaleLowerCase();
+    if (!q) {
+      const topJockeys = [...index.jockeys.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 6)
+        .map(([name, rides]) => ({ role: "jockey", name, count: rides.length }));
+      const topTrainers = [...index.trainers.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 6)
+        .map(([name, rides]) => ({ role: "trainer", name, count: rides.length }));
+      return { query: "", runners: [], people: [...topJockeys, ...topTrainers] };
+    }
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const matches = (text) => tokens.every((tok) => text.includes(tok));
+    const runners = index.runners.filter((r) => matches(r.haystack)).slice(0, 24);
+    const people = [];
+    for (const [name, rides] of index.jockeys.entries()) {
+      if (matches(name.toLocaleLowerCase())) people.push({ role: "jockey", name, count: rides.length });
+    }
+    for (const [name, rides] of index.trainers.entries()) {
+      if (matches(name.toLocaleLowerCase())) people.push({ role: "trainer", name, count: rides.length });
+    }
+    people.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "zh-HK"));
+    return { query: q, runners, people: people.slice(0, 12) };
+  }
+
+  function personMeetingSummary(role, personName, advicePlan = null) {
+    const index = buildMeetingSearchIndex(state.meeting);
+    const map = role === "trainer" ? index.trainers : index.jockeys;
+    const rawRides = map.get(String(personName || "").trim()) || [];
+    let dualTop1Count = 0;
+    let betCount = 0;
+    let top3HitCount = 0;
+    let winHitCount = 0;
+    const rides = rawRides.map((r) => {
+      const v10 = v10For(r.raceNo, r.horseNo);
+      const v9 = v9For(r.raceNo, r.horseNo);
+      const v10Top1 = top1HorseNoFromRegistry(state.v10Shadow, r.raceNo) === r.horseNo;
+      const v9Top1 = top1HorseNoFromRegistry(state.v9, r.raceNo) === r.horseNo;
+      if (v10Top1 || v9Top1) dualTop1Count += 1;
+      const mkt = marketWinMapForRace(r.raceNo, advicePlan)?.get(r.horseNo) || null;
+      const betItems = advicePlan?.items
+        ? advicePlan.items.filter((it) => Number(it.raceNo) === r.raceNo && (it.horses || []).includes(r.horseNo) && it.enabled && it.stakeHkd > 0)
+        : [];
+      if (betItems.length) betCount += 1;
+      const post = postraceForRace(r.raceNo);
+      const pos = post?.posByNo?.get(r.horseNo) || null;
+      if (pos === 1) winHitCount += 1;
+      if (pos && pos <= 3) top3HitCount += 1;
+      return {
+        ...r,
+        timeStr: raceTime(r.race) || "",
+        distance: raceDistance(r.race),
+        draw: runnerValue(r.entry, "draw"),
+        weight: runnerValue(r.entry, "weight"),
+        v10PWin: v10?.pWin ?? null,
+        v9PWin: v9?.pWin ?? null,
+        v10Top1,
+        v9Top1,
+        odds: mkt?.odds ?? null,
+        betItems,
+        pos,
+        starred: isRunnerStarred(r.raceNo, r.horseNo),
+      };
+    });
+    return {
+      role,
+      roleLabel: role === "trainer" ? "練馬師" : "騎師",
+      name: personName,
+      rides,
+      totalRides: rides.length,
+      dualTop1Count,
+      betCount,
+      winHitCount,
+      top3HitCount,
+    };
+  }
+
+  function renderSearchResultsHtml(query) {
+    const res = searchMeeting(query);
+    const plan = computeBettingAdvice();
+    const parts = [];
+    if (res.people.length) {
+      parts.push(`<h3 class="wb-search-group-title">${res.query ? "騎師／練馬師" : "今日出賽最多騎練（點擊看全日座騎）"}</h3>
+        <div class="wb-search-list">${res.people.map((p) => `
+          <button type="button" class="wb-search-row" data-wb-action="open-person" data-role="${esc(p.role)}" data-name="${esc(p.name)}">
+            <span class="wb-search-row-main"><strong>${esc(p.name)}</strong><small>${p.role === "jockey" ? "騎師" : "練馬師"} · 查看全日出賽卡</small></span>
+            <span class="wb-search-row-meta"><span class="wb-model-pill">${p.count} 匹</span></span>
+          </button>`).join("")}</div>`);
+    }
+    if (res.query) {
+      parts.push(`<h3 class="wb-search-group-title">符合馬匹（${res.runners.length}）</h3>`);
+      if (!res.runners.length) {
+        parts.push(`<p class="wb-panel-note">找不到「${esc(query)}」相關馬匹，請嘗試馬名關鍵字、馬號或騎練姓名。</p>`);
+      } else {
+        parts.push(`<div class="wb-search-list">${res.runners.map((r) => {
+          const v10 = v10For(r.raceNo, r.horseNo);
+          const v9 = v9For(r.raceNo, r.horseNo);
+          const mkt = marketWinMapForRace(r.raceNo, plan)?.get(r.horseNo);
+          const starMark = isRunnerStarred(r.raceNo, r.horseNo) ? "★ " : "";
+          return `<button type="button" class="wb-search-row" data-wb-action="open-runner-from-search" data-race="${r.raceNo}" data-no="${r.horseNo}">
+            <span class="wb-search-row-main">
+              <strong>${starMark}R${r.raceNo} #${r.horseNo} ${esc(r.name)}</strong>
+              <small>${esc(r.jockey || "—")} / ${esc(r.trainer || "—")}${r.code ? ` · ${esc(r.code)}` : ""}</small>
+            </span>
+            <span class="wb-search-row-meta wb-num">
+              ${v10 ? `<span style="color:var(--gy-v10-accent)">${esc(v10Label())} ${formatPercent(v10.pWin)}</span>` : ""}
+              ${v9 ? `<span>V9 ${formatPercent(v9.pWin)}</span>` : ""}
+              ${mkt ? `<span>${mkt.odds.toFixed(1)}x</span>` : ""}
+            </span>
+          </button>`;
+        }).join("")}</div>`);
+      }
+    }
+    return parts.join("");
+  }
+
+  function openSearchDialog(initialQuery = "") {
+    if (!searchDialog || !state.meeting) return;
+    searchDialog.innerHTML = `<div class="wb-modal-sheet">
+      <div class="wb-modal-head">
+        <h2 id="wb-search-title">全日快速搜尋 · ${esc(shortDate(state.date))}</h2>
+        <button class="wb-icon-button" type="button" data-wb-action="close-search" aria-label="關閉搜尋">×</button>
+      </div>
+      <div class="wb-search-input-wrap">
+        <input id="wb-search-input" class="wb-search-input" type="search" value="${esc(initialQuery)}" placeholder="輸入馬名、馬號、騎師、練馬師或馬主…" autocomplete="off" aria-label="搜尋全日賽事">
+      </div>
+      <div class="wb-modal-body" id="wb-search-results">${renderSearchResultsHtml(initialQuery)}</div>
+    </div>`;
+    if (!searchDialog.open) {
+      lastFocus = document.activeElement;
+      searchDialog.showModal();
+    }
+    const input = document.getElementById("wb-search-input");
+    input?.focus();
+    input?.select?.();
+  }
+
+  function openPersonDialog(role, name) {
+    if (!personDialog || !state.meeting) return;
+    if (searchDialog?.open) searchDialog.close();
+    const plan = computeBettingAdvice();
+    const summary = personMeetingSummary(role, name, plan);
+    const medals = { 1: "🥇", 2: "🥈", 3: "🥉" };
+    personDialog.innerHTML = `<div class="wb-modal-sheet">
+      <div class="wb-modal-head">
+        <div>
+          <p class="wb-eyebrow">${esc(summary.roleLabel)} · 全日出賽卡</p>
+          <h2 id="wb-person-title">${esc(summary.name)}（${summary.totalRides} 匹）</h2>
+        </div>
+        <button class="wb-icon-button" type="button" data-wb-action="close-person" aria-label="關閉">×</button>
+      </div>
+      <div class="wb-modal-body">
+        <div class="wb-person-kpis">
+          <div class="wb-person-kpi"><span>今日出賽</span><strong class="wb-num">${summary.totalRides}</strong></div>
+          <div class="wb-person-kpi"><span>雙核首選</span><strong class="wb-num">${summary.dualTop1Count}</strong></div>
+          <div class="wb-person-kpi"><span>正式出擊</span><strong class="wb-num">${summary.betCount}</strong></div>
+          <div class="wb-person-kpi"><span>今日三甲</span><strong class="wb-num">${summary.top3HitCount}${summary.winHitCount ? `（${summary.winHitCount}冠）` : ""}</strong></div>
+        </div>
+        <div class="wb-search-list">${summary.rides.map((r) => {
+          const otherLabel = role === "jockey" ? `練：${r.trainer || "—"}` : `騎：${r.jockey || "—"}`;
+          const betTag = r.betItems.length
+            ? `<span class="wb-advice-status is-bet">✓ ${esc(r.betItems.map((b) => b.poolLabel).join("/"))}</span>`
+            : "";
+          const posTag = r.pos ? `<span class="wb-model-pill">${medals[r.pos] || `第${r.pos}`}</span>` : "";
+          return `<button type="button" class="wb-search-row" data-wb-action="open-runner-from-person" data-race="${r.raceNo}" data-no="${r.horseNo}">
+            <span class="wb-search-row-main">
+              <strong>${r.starred ? "★ " : ""}R${r.raceNo} #${r.horseNo} ${esc(r.name)} ${posTag} ${betTag}</strong>
+              <small>${esc(r.timeStr)} · ${esc(r.distance || "—")}米 · 檔 ${esc(r.draw ?? "—")} · ${esc(r.weight ?? "—")}磅 · ${esc(otherLabel)}</small>
+            </span>
+            <span class="wb-search-row-meta wb-num">
+              ${finite(r.v10PWin) ? `<span style="color:var(--gy-v10-accent)">${esc(v10Label())} ${formatPercent(r.v10PWin)}${r.v10Top1 ? "★" : ""}</span>` : ""}
+              ${finite(r.v9PWin) ? `<span>V9 ${formatPercent(r.v9PWin)}${r.v9Top1 ? "★" : ""}</span>` : ""}
+              ${finite(r.odds) ? `<span>${r.odds.toFixed(1)}x</span>` : ""}
+            </span>
+          </button>`;
+        }).join("") || `<p class="wb-panel-note">此賽日未找到相關出賽紀錄。</p>`}</div>
+      </div>
+    </div>`;
+    if (!personDialog.open) {
+      lastFocus = document.activeElement;
+      personDialog.showModal();
+    }
+  }
+
+  /* ── 首屏精簡決策條與局部 DOM 更新引擎 ── */
+  function renderCommandHero(advicePlan) {
+    const sched = computeMeetingSchedule(advicePlan);
+    const mv = window.GuayanModelView;
+    const ov = mv?.buildMeetingOverview && (state.v9 || state.v10Shadow)
+      ? mv.buildMeetingOverview({
+        meetingDate: state.date,
+        meeting: state.meeting,
+        v9: state.v9,
+        v10Shadow: state.v10Shadow,
+        v991: window.V991_PROSPECTIVE_REGISTRY?.[state.date] || null,
+        liveAdjust: state.liveAdjust,
+        officialGear: state.officialGear,
+      })
+      : null;
+    const ag = ov?.agreement?.dual;
+    const dualTxt = ag?.eligible ? `一致 ${ag.agree}/${ag.eligible} 場` : "待雙核模型";
+    const dualSub = ag?.eligible ? `分歧 ${Math.max(0, ag.eligible - ag.agree)} 場 · ${v10Label()} × V9.0` : modelLabel();
+    const betTxt = advicePlan ? `${advicePlan.betRaceCount} 場出擊 · ${advicePlan.skipRaceCount} 場觀望` : "待盤口校準";
+    const betSub = advicePlan ? `已選 ${advicePlan.activeCount} 注 · 單場限 20%` : "尚未取得足夠報價";
+    const stakeTxt = advicePlan ? `HK$${advicePlan.totalStakedHkd} / 預算 $${advicePlan.budget}` : "—";
+    const stakeSub = advicePlan
+      ? `保留現金 HK$${advicePlan.unspentReserveHkd ?? Math.max(0, advicePlan.budget - advicePlan.totalStakedHkd)}`
+      : "cal-v2.1 穩健 ~3x";
+    const schedTxt = sched.nextRaceNo ? `下一場 R${sched.nextRaceNo} · ${sched.nextCountdownText || "待開跑"}` : `全日 ${sched.finishedCount}/${sched.totalCount} 完賽`;
+    const schedSub = `已完賽 ${sched.finishedCount}/${sched.totalCount} 場 · 心水 ${starredRunnerCount()} 匹`;
+    return `<section class="wb-command-hero" aria-label="全日決策摘要">
+      <div class="wb-command-kpi is-highlight"><span>賽程節奏</span><strong class="wb-kpi-val">${esc(schedTxt)}</strong><small>${esc(schedSub)}</small></div>
+      <div class="wb-command-kpi"><span>出擊／觀望</span><strong class="wb-kpi-val">${esc(betTxt)}</strong><small>${esc(betSub)}</small></div>
+      <div class="wb-command-kpi"><span>建議投入／保留</span><strong class="wb-kpi-val">${esc(stakeTxt)}</strong><small>${esc(stakeSub)}</small></div>
+      <div class="wb-command-kpi"><span>雙核共識度</span><strong class="wb-kpi-val">${esc(dualTxt)}</strong><small>${esc(dualSub)}</small></div>
+    </section>`;
+  }
+
+  function filteredOverviewRaces(advicePlan) {
+    const races = state.meeting?.races || [];
+    const filter = state.raceFilter || "all";
+    if (filter === "all") return races;
+    return races.filter((race) => {
+      const no = Number(race.no);
+      if (filter === "bet") {
+        return Boolean(advicePlan?.items?.some((x) => Number(x.raceNo) === no && x.enabled && x.stakeHkd > 0));
+      }
+      if (filter === "div") {
+        const v9Top1 = top1HorseNoFromRegistry(state.v9, no);
+        const v10Top1 = top1HorseNoFromRegistry(state.v10Shadow, no);
+        return v9Top1 != null && v10Top1 != null && v9Top1 !== v10Top1;
+      }
+      if (filter === "starred") {
+        return (race.entries || []).some((e) => isRunnerStarred(no, runnerNumber(e)));
+      }
+      return true;
+    });
+  }
+
+  function renderRaceFilterBar(advicePlan) {
+    const races = state.meeting?.races || [];
+    const filter = state.raceFilter || "all";
+    const betCount = races.filter((r) => advicePlan?.items?.some((x) => Number(x.raceNo) === Number(r.no) && x.enabled && x.stakeHkd > 0)).length;
+    const divCount = races.filter((r) => {
+      const a = top1HorseNoFromRegistry(state.v9, r.no);
+      const b = top1HorseNoFromRegistry(state.v10Shadow, r.no);
+      return a != null && b != null && a !== b;
+    }).length;
+    const starCount = starredRunnerCount();
+    const defs = [
+      ["all", `全部 (${races.length})`],
+      ["bet", `有正式建議 (${betCount})`],
+      ["div", `雙核分歧 (${divCount})`],
+      ["starred", `★ 我的心水 (${starCount})`],
+    ];
+    return `<div class="wb-race-filter-bar">
+      <div class="wb-race-filter-group" role="group" aria-label="篩選賽事卡片">
+        ${defs.map(([k, label]) => `<button type="button" class="wb-filter-chip${filter === k ? " is-active" : ""}" data-wb-action="race-filter" data-filter="${k}" aria-pressed="${filter === k}">${esc(label)}</button>`).join("")}
+      </div>
+      <div class="wb-race-filter-group">
+        ${starCount ? `<button type="button" class="wb-button wb-button-small" data-wb-action="copy-shortlist">複製心水筆記 (${starCount})</button>` : ""}
+        ${starCount && advicePlan ? `<button type="button" class="wb-button wb-button-small" data-wb-action="copy-shortlist-combined">合併模型建議複製</button>` : ""}
+      </div>
+    </div>`;
+  }
+
+  function renderOverviewRaceGridHtml(advicePlan) {
+    const visibleRaces = filteredOverviewRaces(advicePlan);
+    return `${renderRaceFilterBar(advicePlan)}
+      <section class="wb-race-grid" aria-label="${esc(state.date)} 全日賽事">
+        ${visibleRaces.length ? visibleRaces.map((race, idx) => renderRaceCard(race, idx, advicePlan)).join("") : `<div class="wb-empty"><p>目前篩選條件下沒有符合的場次。</p></div>`}
+      </section>`;
+  }
+
+  function switchOverviewTab(tabKey) {
+    const next = ["races", "advice", "models"].includes(tabKey) ? tabKey : "races";
+    state.overviewTab = next;
+    if (!main?.querySelectorAll) return;
+    for (const btn of main.querySelectorAll('[data-wb-action="set-overview-tab"]')) {
+      btn.setAttribute("aria-selected", String(btn.dataset.overviewTab === next));
+    }
+    for (const panel of main.querySelectorAll("[data-wb-overview-panel]")) {
+      if (panel.dataset.wbOverviewPanel === next) {
+        panel.removeAttribute("hidden");
+      } else {
+        panel.setAttribute("hidden", "until-found");
+      }
+    }
+  }
+
+  function refreshAdviceInPlace() {
+    const advicePlan = computeBettingAdvice();
+    const heroSlot = main?.querySelector?.("[data-wb-command-hero-slot]");
+    const adviceSlot = main?.querySelector?.("[data-wb-advice-slot]");
+    const raceAdviceSlot = main?.querySelector?.("[data-wb-race-advice-slot]");
+    const focusSlot = main?.querySelector?.("[data-wb-inline-focus-slot]");
+    if (heroSlot) heroSlot.innerHTML = renderCommandHero(advicePlan);
+    if (focusSlot) focusSlot.innerHTML = advicePlan ? renderInlineFocusBar(advicePlan) : "";
+    if (adviceSlot) adviceSlot.innerHTML = advicePlan ? renderBettingAdvicePanel(advicePlan) : renderObservationRadar(null);
+    if (raceAdviceSlot && state.raceNo) raceAdviceSlot.innerHTML = renderRaceAdviceCard(state.raceNo, advicePlan);
+    const tabBadge = main?.querySelector?.("[data-wb-advice-tab-badge]");
+    if (tabBadge && advicePlan) tabBadge.textContent = `${advicePlan.activeCount} 注`;
+    renderRaceRail(advicePlan);
+    if (!adviceSlot && !raceAdviceSlot) render();
+  }
+
+  function refreshModelOverviewInPlace() {
+    const slot = main?.querySelector?.("[data-wb-model-overview-slot]");
+    if (slot) slot.innerHTML = renderModelOverviewPanel();
+    else render();
+  }
+
+  function refreshRaceGridInPlace() {
+    const slot = main?.querySelector?.("[data-wb-race-grid-slot]");
+    if (!slot) { render(); return; }
+    const advicePlan = computeBettingAdvice();
+    slot.innerHTML = renderOverviewRaceGridHtml(advicePlan);
+    const heroSlot = main?.querySelector?.("[data-wb-command-hero-slot]");
+    if (heroSlot) heroSlot.innerHTML = renderCommandHero(advicePlan);
+  }
+
+  function updateStarButtonsInPlace(raceNo, horseNo, starred) {
+    const key = shortlistKey(raceNo, horseNo);
+    const nodes = document.querySelectorAll?.(`[data-wb-star="${key}"]`) || [];
+    for (const btn of nodes) {
+      btn.setAttribute("aria-pressed", String(starred));
+      const span = btn.querySelector?.("span");
+      if (span) {
+        btn.firstChild.nodeValue = starred ? "★" : "☆";
+        span.textContent = starred ? "已加心水" : "加心水";
+      } else {
+        btn.textContent = starred ? "★" : "☆";
+      }
+      btn.setAttribute("aria-label", starred ? "取消心水星標" : "加入個人心水");
+    }
+    if (state.view === "overview") {
+      if (state.raceFilter === "starred") {
+        refreshRaceGridInPlace();
+      } else {
+        const heroSlot = main?.querySelector?.("[data-wb-command-hero-slot]");
+        if (heroSlot) heroSlot.innerHTML = renderCommandHero(computeBettingAdvice());
+        const filterBtn = main?.querySelector?.('[data-wb-action="race-filter"][data-filter="starred"]');
+        if (filterBtn) filterBtn.textContent = `★ 我的心水 (${starredRunnerCount()})`;
+      }
+    } else if (state.view === "race" && state.starredOnly) {
+      render();
+    }
+  }
+
   function overview() {
     const meeting = state.meeting;
     if (!meeting) return renderFailure(new Error("沒有可顯示的賽日資料。"));
+    ensureShortlistLoaded();
     const date = state.date;
     const venue = venueName(meeting);
     const races = meeting.races || [];
     const modelText = modelLabel();
     const hasSilks = Boolean(state.racebook?.runners);
+    const weatherText = weatherSummaryText();
+    const advicePlan = computeBettingAdvice();
+    const activeTab = ["races", "advice", "models"].includes(state.overviewTab) ? state.overviewTab : "races";
     const modelNotice = modelText.startsWith("V9.9.1")
-      ? "每場固定展示模型首選三匹。點開馬匹，可查看綵衣、詳細往績、步速走位圖和原始馬簿。"
+      ? "主視圖聚焦 V10.1（最強影子）× V9.0（正式主力）雙核對照，點開馬匹可查閱綵衣、往績、試閘與原始馬簿。"
       : "此賽日尚未有對應的 V9.9.1 投影，先以現有研究評分排前三；分數不是勝率。";
     const silkNotice = hasSilks
       ? `已載入 ${state.racebook.coverage?.silks || 0} 匹正選馬的原始綵衣。`
@@ -2096,36 +3070,50 @@
     main.innerHTML = `
       <section class="wb-page-head">
         <div>
-          <p class="wb-eyebrow">${esc(venue)} · ${esc(meeting.source?.course || "")}</p>
-          <h1>${esc(shortDate(date))} · 全日賽事一覽</h1>
-          <p class="wb-page-summary">先看每場三匹重點，再用綵衣認馬，點一下即可翻閱完整馬簿。</p>
+          <p class="wb-eyebrow">${esc(venue)} · ${esc(meeting.source?.course || "")}${weatherText ? ` · ${esc(weatherText)}` : ""}</p>
+          <h1>${esc(shortDate(date))} · 全日賽事工作台</h1>
+          <p class="wb-page-summary">雙核模型置前對照，用頂部 R1–R11 指揮條與快捷鍵 <code>/</code> 搜尋、<code>n</code> 直達下一場。</p>
         </div>
         <div class="wb-head-actions">
           <button class="wb-button" type="button" data-wb-action="open-import">取得／匯入馬簿</button>
           <a class="wb-button wb-button-gold" href="classic.html?meeting=${encodeURIComponent(date)}">進階研究工具</a>
         </div>
       </section>
-      <div class="wb-model-banner">
-        <div class="wb-model-banner-copy">
-          <strong>${esc(modelNotice)}</strong>
-          <span>${esc(silkNotice)}</span>
-          ${renderPicksShare()}
-        </div>
-        <span class="wb-model-pill">${esc(modelText)}</span>
+      <div data-wb-command-hero-slot>${renderCommandHero(advicePlan)}</div>
+      <div data-wb-inline-focus-slot>${advicePlan ? renderInlineFocusBar(advicePlan) : ""}</div>
+      <div class="wb-overview-tabs" role="tablist" aria-label="工作台焦點分區">
+        <button type="button" role="tab" class="wb-overview-tab" id="wb-ov-tab-races" data-wb-action="set-overview-tab" data-overview-tab="races" aria-controls="wb-ov-panel-races" aria-selected="${activeTab === "races"}">
+          賽事馬簿 <span class="wb-tab-badge">${races.length} 場</span>
+        </button>
+        <button type="button" role="tab" class="wb-overview-tab" id="wb-ov-tab-advice" data-wb-action="set-overview-tab" data-overview-tab="advice" aria-controls="wb-ov-panel-advice" aria-selected="${activeTab === "advice"}">
+          投注建議 <span class="wb-tab-badge" data-wb-advice-tab-badge>${advicePlan ? `${advicePlan.activeCount} 注` : "待賠率"}</span>
+        </button>
+        <button type="button" role="tab" class="wb-overview-tab" id="wb-ov-tab-models" data-wb-action="set-overview-tab" data-overview-tab="models" aria-controls="wb-ov-panel-models" aria-selected="${activeTab === "models"}">
+          雙核與覆盤 <span class="wb-tab-badge">${esc(v10Label())}×V9.0</span>
+        </button>
       </div>
-      ${renderRaceIndex(races)}
-      ${renderConfirmationPanel()}
-      ${renderPostraceScorecard()}
-      ${renderModelOverviewPanel()}
-      ${(() => {
-        const advicePlan = computeBettingAdvice();
-        return `${advicePlan ? renderBettingAdvicePanel(advicePlan) : renderObservationRadar(null)}
-      ${renderV102Diagnostics()}
-      ${hasSilks ? "" : `<div class="wb-notice wb-notice-gold"><span aria-hidden="true">ⓘ</span><span><strong>尚未包含綵衣及分段往績。</strong> 可按「取得／匯入馬簿」加入此賽日的 PDF；現有模型三駒保持不變。</span></div>`}
-      <section class="wb-race-grid" aria-label="${esc(date)} 全日賽事">
-        ${races.map((race, idx) => renderRaceCard(race, idx, advicePlan)).join("")}
-      </section>`;
-      })()}
+      <div class="wb-overview-panel" id="wb-ov-panel-races" role="tabpanel" aria-labelledby="wb-ov-tab-races" data-wb-overview-panel="races"${activeTab === "races" ? "" : ' hidden="until-found"'}>
+        ${hasSilks ? "" : `<div class="wb-notice wb-notice-gold"><span aria-hidden="true">ⓘ</span><span><strong>尚未包含綵衣及分段往績。</strong> 可按「取得／匯入馬簿」加入此賽日的 PDF；現有模型三駒保持不變。</span></div>`}
+        <div data-wb-race-grid-slot>${renderOverviewRaceGridHtml(advicePlan)}</div>
+      </div>
+      <div class="wb-overview-panel" id="wb-ov-panel-advice" role="tabpanel" aria-labelledby="wb-ov-tab-advice" data-wb-overview-panel="advice"${activeTab === "advice" ? "" : ' hidden="until-found"'}>
+        <div data-wb-advice-slot>${advicePlan ? renderBettingAdvicePanel(advicePlan) : renderObservationRadar(null)}</div>
+        ${renderV102Diagnostics()}
+      </div>
+      <div class="wb-overview-panel" id="wb-ov-panel-models" role="tabpanel" aria-labelledby="wb-ov-tab-models" data-wb-overview-panel="models"${activeTab === "models" ? "" : ' hidden="until-found"'}>
+        <div data-wb-model-overview-slot>${renderModelOverviewPanel()}</div>
+        ${renderPostraceScorecard()}
+        ${renderConfirmationPanel()}
+        <div class="wb-model-banner">
+          <div class="wb-model-banner-copy">
+            <strong>${esc(modelNotice)}</strong>
+            <span>${esc(silkNotice)}</span>
+            ${renderPicksShare()}
+          </div>
+          <span class="wb-model-pill">${esc(modelText)}</span>
+        </div>
+        ${renderRaceIndex(races)}
+      </div>
       ${state.officialGear ? `<p class="wb-panel-note" role="note">官方配備擷取時間：${esc(new Date(state.officialGear.capturedAt).toLocaleString("zh-HK", {timeZone: "Asia/Hong_Kong"}))}（香港時間）。V9 Base／Gear 獨贏率：${pairStatus()}。三駒研究候選獨立顯示。</p>` : ""}
       <div class="wb-section-nav">
         <a class="wb-button" href="classic.html?meeting=${encodeURIComponent(date)}">開啟原有研究、賠率與賽後覆盤</a>
@@ -2242,20 +3230,29 @@
     const v10 = v10For(race.no, no);
     const mkt = winMarket?.get(Number(no));
     const flow = oddsFlowFor(race.no, no);
-    const metaBadges = [];
-    if (v9) metaBadges.push(`V9 ${formatPercent(v9.pWin)}`);
-    if (v10) metaBadges.push(`V10 ${formatPercent(v10.pWin)}`);
-    if (mkt) metaBadges.push(`${mkt.odds.toFixed(1)}倍`);
-    if (flow?.signal === "steam") metaBadges.push(`⬇${Math.round(Math.abs(flow.dropPct || 0) * 100)}%`);
-    else if (flow?.signal === "drift") metaBadges.push("走冷");
-    return `<button class="wb-pick" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}" aria-label="查看 ${runnerName(entry)}">
-      <span class="wb-pick-rank" aria-hidden="true">${index + 1}</span>
-      <span class="wb-silk-stage">${silkMarkup(entry, race.no, eager ? "pick" : "lazy")}</span>
-      <span class="wb-pick-number"><b>${no}</b> 號</span>
-      <span class="wb-pick-name">${esc(runnerName(entry))}</span>
-      <span class="wb-pick-jockey">${esc(runnerValue(entry, "jockey"))}</span>
-      ${metaBadges.length ? `<span class="wb-pick-market">${esc(metaBadges.join(" · "))}</span>` : ""}
-    </button>`;
+    const barPct = (p) => Math.max(4, Math.min(100, Math.round((p || 0) * 240)));
+    const dualRows = [];
+    if (v10) {
+      dualRows.push(`<span class="wb-pick-dual-row is-v10"><b>${esc(v10Label())}</b><span class="wb-prob-track"><span class="wb-prob-fill" style="width:${barPct(v10.pWin)}%"></span></span><b class="wb-prob-val">${formatPercent(v10.pWin)}</b></span>`);
+    }
+    if (v9) {
+      dualRows.push(`<span class="wb-pick-dual-row is-v9"><b>V9.0</b><span class="wb-prob-track"><span class="wb-prob-fill" style="width:${barPct(v9.pWin)}%"></span></span><b class="wb-prob-val">${formatPercent(v9.pWin)}</b></span>`);
+    }
+    const oddsBits = [];
+    if (mkt) oddsBits.push(`${mkt.odds.toFixed(1)}倍`);
+    if (flow?.signal === "steam") oddsBits.push(`🔥⬇${Math.round(Math.abs(flow.dropPct || 0) * 100)}%`);
+    else if (flow?.signal === "drift") oddsBits.push("❄走冷");
+    return `<div class="wb-pick-card-wrap">
+      ${starButtonHtml(race.no, no, { floating: true })}
+      <button class="wb-pick" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}" aria-label="查看 ${runnerName(entry)}">
+        <span class="wb-pick-rank" aria-hidden="true">${index + 1}</span>
+        <span class="wb-silk-stage">${silkMarkup(entry, race.no, eager ? "pick" : "lazy")}</span>
+        <span class="wb-pick-number"><b>${no}</b> 號</span>
+        <span class="wb-pick-name">${esc(runnerName(entry))}</span>
+        <span class="wb-pick-jockey">${esc(runnerValue(entry, "jockey"))}</span>
+        ${dualRows.length || oddsBits.length ? `<span class="wb-pick-dual">${dualRows.join("")}${oddsBits.length ? `<span class="wb-pick-odds-line"><span>${esc(oddsBits.join(" · "))}</span></span>` : ""}</span>` : ""}
+      </button>
+    </div>`;
   }
 
   function renderRaceAdviceCard(raceNo, advicePlan) {
@@ -2375,18 +3372,27 @@
       renderOverviewWithNotice("找不到所選場次，已返回全日賽事。");
       return;
     }
+    ensureShortlistLoaded();
+    const races = state.meeting?.races || [];
+    const raceIdx = races.findIndex((r) => Number(r.no) === Number(race.no));
+    const prevRaceNo = raceIdx > 0 ? races[raceIdx - 1].no : null;
+    const nextRaceNo = raceIdx >= 0 && raceIdx < races.length - 1 ? races[raceIdx + 1].no : null;
     const model = modelForRace(race);
     const advicePlan = computeBettingAdvice();
-    const entries = [...race.entries];
-    if (state.sort === "number") entries.sort((a, b) => runnerNumber(a) - runnerNumber(b));
-    else entries.sort((a, b) => {
-      const rankA = modelForRunner(race, a).rank || 999;
-      const rankB = modelForRunner(race, b).rank || 999;
-      return rankA - rankB || runnerNumber(a) - runnerNumber(b);
+    const entries = orderedEntriesForRace(race);
+    const visible = entries.filter((entry) => {
+      if (state.picksOnly && !modelForRunner(race, entry).picked) return false;
+      if (state.starredOnly && !isRunnerStarred(race.no, runnerNumber(entry))) return false;
+      return true;
     });
-    const visible = state.picksOnly ? entries.filter((entry) => modelForRunner(race, entry).picked) : entries;
     main.innerHTML = `
-      <button class="wb-button wb-back-button" type="button" data-wb-action="home">← 返回全日賽事</button>
+      <div class="wb-race-nav-bar">
+        <button class="wb-button wb-back-button" type="button" data-wb-action="home">← 返回全日賽事</button>
+        <div class="wb-step-group" aria-label="切換上或下一場">
+          <button class="wb-button wb-button-small" type="button" data-wb-action="step-race" data-delta="-1"${prevRaceNo ? "" : " disabled"}>← ${prevRaceNo ? `第 ${prevRaceNo} 場` : "首場"}</button>
+          <button class="wb-button wb-button-small" type="button" data-wb-action="step-race" data-delta="1"${nextRaceNo ? "" : " disabled"}>${nextRaceNo ? `第 ${nextRaceNo} 場` : "尾場"} →</button>
+        </div>
+      </div>
       <section class="wb-race-heading">
         <div class="wb-race-heading-copy">
           <p class="wb-eyebrow">第 ${race.no} 場 · ${esc(raceTime(race))}</p>
@@ -2411,10 +3417,11 @@
             <option value="number"${state.sort === "number" ? " selected" : ""}>馬號由小至大</option>
           </select>
           <label class="wb-check"><input id="wb-picks-only" type="checkbox"${state.picksOnly ? " checked" : ""}> 只顯示三駒</label>
+          <label class="wb-check"><input id="wb-starred-only" type="checkbox"${state.starredOnly ? " checked" : ""}> ★ 只看心水</label>
         </div>
         <span class="wb-compare-count">已選 ${state.compare.length}／${MAX_COMPARE} 匹比較</span>
       </div>
-      ${renderRaceAdviceCard(race.no, advicePlan)}
+      <div data-wb-race-advice-slot>${renderRaceAdviceCard(race.no, advicePlan)}</div>
       ${renderV102Diagnostics(race.no)}
       <div data-pool-panel></div>
       ${state.raceMode === "cards" ? renderRunnerCards(race, visible, advicePlan) : renderRunnerTable(race, visible, advicePlan)}
@@ -2429,12 +3436,22 @@
 
   function renderRunnerCards(race, entries, advicePlan = null) {
     if (!entries.length) return `<div class="wb-empty"><p>沒有符合條件的馬匹。</p></div>`;
+    const winMarket = marketWinMapForRace(race.no, advicePlan);
+    const barPct = (p) => Math.max(4, Math.min(100, Math.round((p || 0) * 240)));
     return `<section class="wb-runner-grid" aria-label="第 ${race.no} 場出賽馬">${entries.map((entry) => {
       const no = runnerNumber(entry);
       const info = modelForRunner(race, entry);
       const checked = state.compare.includes(no);
-      const metric = info.pTop3 != null ? `入前三 ${formatPercent(info.pTop3)}` : (info.score != null ? `研究評分 ${formatScore(info.score)}` : "");
+      const v10 = v10For(race.no, no);
+      const v9 = v9For(race.no, no);
+      const mkt = winMarket?.get(no);
+      const note = runnerNoteFor(race.no, no).trim();
       const trialView = runnerTrialsFor(race, entry, state.trialWindowDays);
+      const dualStripHtml = (v10 || v9 || mkt) ? `<div class="wb-runner-dual-strip wb-num">
+        ${v10 ? `<span class="wb-runner-dual-item is-v10"><strong>${esc(v10Label())} ${formatPercent(v10.pWin)}</strong><span class="wb-prob-track"><span class="wb-prob-fill" style="width:${barPct(v10.pWin)}%;background:var(--gy-v10-accent)"></span></span></span>` : ""}
+        ${v9 ? `<span class="wb-runner-dual-item"><span>V9.0 ${formatPercent(v9.pWin)}</span><span class="wb-prob-track"><span class="wb-prob-fill" style="width:${barPct(v9.pWin)}%;background:var(--gy-gold)"></span></span></span>` : ""}
+        ${mkt ? `<span>獨贏 ${mkt.odds.toFixed(1)}倍</span>` : ""}
+      </div>` : "";
       return `<article class="wb-runner-card${info.picked ? " wb-is-pick" : ""}">
         <button class="wb-runner-silk" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}" aria-label="查看 ${esc(runnerName(entry))}">${silkMarkup(entry, race.no, "runner")}</button>
         <div class="wb-runner-main">
@@ -2442,20 +3459,21 @@
             <span class="wb-horse-no">${no}</span>
             ${info.picked ? `<span class="wb-pill">${info.rank} · ${info.model.kind === "top3" ? "模型三駒" : "評分前三"}</span>` : ""}
             ${runnerAdviceBadgesHtml(race.no, no, advicePlan)}
+            ${note ? `<span class="wb-note-badge" title="${esc(note)}">✎ 有筆記</span>` : ""}
           </div>
           <button class="wb-runner-name" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}">${esc(runnerName(entry))}</button>
           <div class="wb-runner-meta">
-            <span>騎師 ${esc(runnerValue(entry, "jockey"))}</span>
-            <span>練馬師 ${esc(runnerValue(entry, "trainer"))}</span>
+            <span>騎師 ${personLinkHtml("jockey", runnerValue(entry, "jockey"))}</span>
+            <span>練馬師 ${personLinkHtml("trainer", runnerValue(entry, "trainer"))}</span>
             <span>檔 ${esc(runnerValue(entry, "draw") ?? "—")}</span>
             <span>${esc(runnerValue(entry, "weight") ?? "—")} 磅</span>
             <span>配備 ${esc(gearLabel(entry).text)}${gearLabel(entry).official ? " · 官方" : ""}</span>
             ${state.officialGear ? `<span>V9 獨贏率 ${esc(pairedWinLabel(entry))}</span>` : ""}
-            ${v10For(race.no, no) ? `<span>${esc(v10Label())} 影子 ${esc(formatPercent(v10For(race.no, no).pWin))}</span>` : ""}
-            ${metric ? `<span>${esc(metric)}</span>` : ""}
           </div>
+          ${dualStripHtml}
         </div>
         <div class="wb-runner-actions">
+          ${starButtonHtml(race.no, no)}
           <label class="wb-check"><input type="checkbox" data-wb-compare="${no}"${checked ? " checked" : ""}${!checked && state.compare.length >= MAX_COMPARE ? " disabled" : ""}> 比較</label>
           ${trialView ? `<button class="wb-button wb-button-small" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}" data-focus-trials="1">${esc(trialView.buttonLabel)}</button>` : ""}
           <button class="wb-button wb-button-small" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}">馬簿詳情 →</button>
@@ -2603,9 +3621,9 @@
         const wtVal = runnerValue(entry, "weight");
         const rtgVal = runnerValue(entry, "rating");
         return `<tr data-horse-no="${no}">
-          <th scope="row"><div class="wb-table-horse">${silkMarkup(entry, race.no, "table")}<div><button class="wb-table-link" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}">${no} 號 · ${esc(runnerName(entry))}</button>${advBadge}${trialBtnHtml}${prepHtml}</div></div></th>
+          <th scope="row"><div class="wb-table-horse">${silkMarkup(entry, race.no, "table")}<div>${starButtonHtml(race.no, no)} <button class="wb-table-link" type="button" data-wb-action="open-runner" data-race="${race.no}" data-no="${no}">${no} 號 · ${esc(runnerName(entry))}</button>${advBadge}${trialBtnHtml}${prepHtml}</div></div></th>
           <td data-col="cmp" data-label="比較"><label class="wb-check"><input type="checkbox" data-wb-compare="${no}"${checked ? " checked" : ""}${!checked && state.compare.length >= MAX_COMPARE ? " disabled" : ""} aria-label="比較 ${esc(runnerName(entry))}"></label></td>
-          <td data-col="jt" data-label="騎練">${esc(runnerValue(entry, "jockey"))}<br><small>${esc(runnerValue(entry, "trainer"))}</small></td>
+          <td data-col="jt" data-label="騎練">${personLinkHtml("jockey", runnerValue(entry, "jockey"))}<br><small>${personLinkHtml("trainer", runnerValue(entry, "trainer"))}</small></td>
           <td data-col="draw" data-label="檔位" data-sort-key="draw" data-value="${finite(Number(drawVal)) ? Number(drawVal) : ""}">${esc(drawVal ?? "—")}</td>
           <td data-col="wt" data-label="負磅" data-sort-key="wt" data-value="${finite(Number(wtVal)) ? Number(wtVal) : ""}">${esc(wtVal ?? "—")}</td>
           <td data-col="gear" data-label="配備">${esc(gearLabel(entry).text)}${gearLabel(entry).official ? " · 官方" : ""}</td>
@@ -3106,13 +4124,18 @@
     }
     const enrichment = enrichmentFor(race.no, no);
     const info = modelForRunner(race, entry);
+    const currentNote = runnerNoteFor(race.no, no);
     const tabs = [
       ["profile", "馬匹檔案"], ["form", "詳細往績"], ["stats", "場地騎練"], ["pace", "預計走位"], ["original", "原始馬簿"],
     ];
     runnerDialog.innerHTML = `<div class="wb-runner-sheet">
       <div class="wb-sheet-top">
         <strong>第 ${race.no} 場 · ${esc(runnerName(entry))}</strong>
-        <button class="wb-icon-button" type="button" data-wb-action="close-runner" aria-label="關閉馬匹詳情">×</button>
+        <div class="wb-sheet-top-actions">
+          <button class="wb-button wb-button-small" type="button" data-wb-action="step-runner" data-delta="-1" title="快捷鍵 ←：上一匹">‹ 上一匹</button>
+          <button class="wb-button wb-button-small" type="button" data-wb-action="step-runner" data-delta="1" title="快捷鍵 →：下一匹">下一匹 ›</button>
+          <button class="wb-icon-button" type="button" data-wb-action="close-runner" aria-label="關閉馬匹詳情">×</button>
+        </div>
       </div>
       <div class="wb-sheet-scroll" tabindex="-1">
         <section class="wb-horse-hero">
@@ -3120,8 +4143,9 @@
           <div class="wb-horse-hero-copy">
             <p class="wb-eyebrow">${no} 號 · ${esc(runnerValue(entry, "code") || "")}</p>
             <h2 id="wb-runner-title">${esc(runnerName(entry))}</h2>
-            <p>${esc(runnerValue(entry, "jockey"))} · ${esc(runnerValue(entry, "trainer"))}</p>
+            <p>${personLinkHtml("jockey", runnerValue(entry, "jockey"))} · ${personLinkHtml("trainer", runnerValue(entry, "trainer"))}</p>
             <div class="wb-horse-tags">
+              ${starButtonHtml(race.no, no, { label: true })}
               <span class="wb-pill">檔 ${esc(runnerValue(entry, "draw") ?? "—")}</span>
               <span class="wb-pill">${esc(runnerValue(entry, "weight") ?? "—")} 磅</span>
               <span class="wb-pill">評分 ${esc(runnerValue(entry, "rating") ?? "—")}</span>
@@ -3130,18 +4154,27 @@
           </div>
         </section>
         <div data-runner-advice>${liveHtml}</div>
+        <div class="wb-note-box">
+          <div class="wb-note-box-head">
+            <strong>✎ 個人賽日筆記（僅存於本機）</strong>
+            <span class="wb-note-status" id="wb-runner-note-status">${currentNote.trim() ? "已儲存" : "未填寫"}</span>
+          </div>
+          <textarea id="wb-runner-note" class="wb-note-input" data-race="${race.no}" data-no="${no}" maxlength="300" placeholder="記下試閘印象、走位預期或臨場觀察…">${esc(currentNote)}</textarea>
+        </div>
         ${renderV102Diagnostics(race.no, no)}
         <div class="wb-tabs" role="tablist" aria-label="馬匹資料分類">
           ${tabs.map(([key, label]) => `<button type="button" id="wb-tab-${key}" role="tab" aria-selected="${state.tab === key}" data-wb-action="set-tab" data-tab="${key}">${label}</button>`).join("")}
         </div>
         ${tabs.map(([key]) => {
           const isActive = state.tab === key;
-          const panelHtml = key === "form" ? renderFormPanel(entry, enrichment)
-            : key === "stats" ? renderStatPanel(entry)
-            : key === "pace" ? renderPacePanel(enrichment)
-            : key === "original" ? renderOriginalPanel(enrichment)
-            : renderProfilePanel(race, entry, enrichment);
-          return `<div class="wb-tabpanel" role="tabpanel" aria-labelledby="wb-tab-${key}" data-wb-panel="${key}"${isActive ? ' tabindex="0"' : ' hidden="until-found"'}><div class="wb-tabpanel-body">${panelHtml}</div></div>`;
+          const panelHtml = isActive
+            ? (key === "form" ? renderFormPanel(entry, enrichment)
+              : key === "stats" ? renderStatPanel(entry)
+              : key === "pace" ? renderPacePanel(enrichment)
+              : key === "original" ? renderOriginalPanel(enrichment)
+              : renderProfilePanel(race, entry, enrichment))
+            : "";
+          return `<div class="wb-tabpanel" role="tabpanel" aria-labelledby="wb-tab-${key}" data-wb-panel="${key}" data-rendered="${isActive ? "1" : "0"}"${isActive ? ' tabindex="0"' : ' hidden="until-found"'}><div class="wb-tabpanel-body">${panelHtml}</div></div>`;
         }).join("")}
       </div>
     </div>`;
@@ -3158,10 +4191,49 @@
     }
   }
 
+  function switchRunnerDialogTab(tabKey) {
+    const race = raceByNo(state.raceNo);
+    const entry = runnerByNo(race, state.runnerNo);
+    if (!race || !entry || !runnerDialog?.querySelectorAll) {
+      state.tab = tabKey;
+      renderRunnerDialog();
+      return;
+    }
+    state.tab = tabKey;
+    const enrichment = enrichmentFor(race.no, runnerNumber(entry));
+    for (const btn of runnerDialog.querySelectorAll('[data-wb-action="set-tab"]')) {
+      btn.setAttribute("aria-selected", String(btn.dataset.tab === tabKey));
+    }
+    for (const panel of runnerDialog.querySelectorAll("[data-wb-panel]")) {
+      const key = panel.dataset.wbPanel;
+      if (key === tabKey) {
+        if (panel.dataset.rendered !== "1") {
+          const body = panel.querySelector(".wb-tabpanel-body");
+          if (body) {
+            body.innerHTML = key === "form" ? renderFormPanel(entry, enrichment)
+              : key === "stats" ? renderStatPanel(entry)
+              : key === "pace" ? renderPacePanel(enrichment)
+              : key === "original" ? renderOriginalPanel(enrichment)
+              : renderProfilePanel(race, entry, enrichment);
+          }
+          panel.dataset.rendered = "1";
+        }
+        panel.removeAttribute("hidden");
+        panel.setAttribute("tabindex", "0");
+      } else {
+        panel.setAttribute("hidden", "until-found");
+        panel.removeAttribute("tabindex");
+      }
+    }
+  }
+
   function openRunner(raceNo, no, tab = "profile") {
     state.raceNo = Number(raceNo);
     state.runnerNo = Number(no);
     state.tab = tab || "profile";
+    if (!state.barrierTrials && state.sourceKind === "packaged" && state.date) {
+      ensureLazyAsset("barrierTrials", state.date, meetingLoadSequence);
+    }
     renderRunnerDialog();
   }
 
@@ -3208,32 +4280,41 @@
     }
   }
 
+  function mountPoolPanelForCurrentRace() {
+    if (state.view !== "race" || !window.PoolPanel) return;
+    const race = raceByNo(state.raceNo);
+    const host = main?.querySelector?.("[data-pool-panel]");
+    if (!race || !host) return;
+    poolPanelHandle?.dispose?.();
+    poolPanelHandle = window.PoolPanel.mount(host, {
+      date: state.date,
+      meetingId: state.meeting?.source?.meetingId,
+      raceNo: race.no,
+      race,
+      poolSignals: state.poolSignals,
+      poll: true,
+      horseName: (no) => {
+        const entry = race.entries.find((item) => runnerNumber(item) === Number(no));
+        return entry ? runnerName(entry) : "";
+      },
+    });
+  }
+
   function render() {
     if (!state.meeting) return;
     poolPanelHandle?.dispose?.();
     poolPanelHandle = null;
-    if (state.view === "race") renderRace(state.raceNo);
-    else if (state.view === "compare") renderCompare(state.raceNo);
+    if (state.view === "race") {
+      if (state.sourceKind === "packaged" && state.date) {
+        if (!state.poolSignals) ensureLazyAsset("poolSignals", state.date, meetingLoadSequence);
+        if (!state.barrierTrials) ensureLazyAsset("barrierTrials", state.date, meetingLoadSequence);
+      }
+      renderRace(state.raceNo);
+    } else if (state.view === "compare") renderCompare(state.raceNo);
     else if (state.view === "market") renderMarketView();
     else overview();
-    if (state.view === "race" && window.PoolPanel) {
-      const race = raceByNo(state.raceNo);
-      const host = main.querySelector("[data-pool-panel]");
-      if (race && host) {
-        poolPanelHandle = window.PoolPanel.mount(host, {
-          date: state.date,
-          meetingId: state.meeting?.source?.meetingId,
-          raceNo: race.no,
-          race,
-          poolSignals: state.poolSignals,
-          poll: true,
-          horseName: (no) => {
-            const entry = race.entries.find((item) => runnerNumber(item) === Number(no));
-            return entry ? runnerName(entry) : "";
-          },
-        });
-      }
-    }
+    mountPoolPanelForCurrentRace();
+    renderRaceRail(computeBettingAdvice());
     syncNavCurrent();
     updateDocumentTitle();
   }
@@ -3478,7 +4559,50 @@
         saveText();
       }
       document.querySelector('[data-wb-action="toggle-text"]')?.setAttribute("aria-pressed", String(large));
+    } else if (action === "open-search") {
+      openSearchDialog("");
+    } else if (action === "close-search") {
+      searchDialog?.close?.();
+    } else if (action === "open-person") {
+      if (runnerDialog?.open) runnerDialog.close();
+      openPersonDialog(button.dataset.role || "jockey", button.dataset.name || "");
+    } else if (action === "close-person") {
+      personDialog?.close?.();
+    } else if (action === "open-runner-from-search") {
+      searchDialog?.close?.();
+      openRunner(button.dataset.race, button.dataset.no, "profile");
+    } else if (action === "open-runner-from-person") {
+      personDialog?.close?.();
+      openRunner(button.dataset.race, button.dataset.no, "profile");
+    } else if (action === "jump-next-race") {
+      jumpToNextRace();
+    } else if (action === "step-race") {
+      stepRace(Number(button.dataset.delta) || 1);
+    } else if (action === "step-runner") {
+      stepRunnerInDialog(Number(button.dataset.delta) || 1);
+    } else if (action === "manual-refresh") {
+      button.classList?.add?.("is-busy");
+      Promise.resolve(refreshLiveAdvice({ force: true }))
+        .then(() => notify("已更新最新盤口與建議"))
+        .finally(() => button.classList?.remove?.("is-busy"));
+    } else if (action === "set-overview-tab") {
+      switchOverviewTab(button.dataset.overviewTab);
+    } else if (action === "race-filter") {
+      state.raceFilter = button.dataset.filter || "all";
+      refreshRaceGridInPlace();
+    } else if (action === "toggle-star") {
+      event.stopPropagation?.();
+      const rno = Number(button.dataset.race);
+      const hno = Number(button.dataset.no);
+      const starred = toggleRunnerStar(rno, hno);
+      updateStarButtonsInPlace(rno, hno, starred);
+      notify(starred ? `已將 R${rno} #${hno} 加入心水` : `已取消 R${rno} #${hno} 心水標記`);
+    } else if (action === "copy-shortlist" || action === "copy-shortlist-combined") {
+      const text = formatShortlistText({ includeAdvice: action === "copy-shortlist-combined" });
+      if (!text) return notify("尚未標記任何心水馬或筆記");
+      return copyPlainText(text, action === "copy-shortlist-combined" ? "已複製心水筆記＋模型建議" : "已複製個人心水筆記");
     } else if (action === 'jump-race') {
+      switchOverviewTab("races");
       const card = main.querySelector(`[data-race-card="${CSS.escape(button.dataset.race)}"]`);
       card?.focus({preventScroll: true});
       card?.scrollIntoView({block: 'start'});
@@ -3487,6 +4611,7 @@
       state.raceNo = Number(button.dataset.race);
       state.compare = [];
       state.picksOnly = false;
+      state.starredOnly = false;
       setHash(`#race/${state.raceNo}`);
       render();
       main.focus({ preventScroll: true });
@@ -3498,8 +4623,7 @@
     } else if (action === "close-runner") {
       closeRunner();
     } else if (action === "set-tab") {
-      state.tab = button.dataset.tab;
-      renderRunnerDialog();
+      switchRunnerDialogTab(button.dataset.tab);
     } else if (action === "set-trial-window") {
       const days = Number(button.dataset.window);
       state.trialWindowDays = window.GuayanBarrierTrials?.normalizeWindowDays
@@ -3509,7 +4633,7 @@
       runnerDialog.querySelector("#wb-runner-trials-section")?.scrollIntoView?.({ block: "nearest" });
     } else if (action === "overview-filter") {
       state.overviewFilter = button.dataset.filter || "all";
-      render();
+      refreshModelOverviewInPlace();
     } else if (action === "sort-table") {
       sortRunnerTableInPlace(button);
     } else if (action === "set-race-mode") {
@@ -3547,34 +4671,34 @@
     } else if (action === "advice-mode") {
       state.advice.mode = button.dataset.mode;
       saveAdvicePrefs();
-      render();
+      refreshAdviceInPlace();
     } else if (action === "advice-min-races") {
       const n = Number(button.dataset.minRaces);
       if ([0, 3, 5, 7].includes(n)) {
         state.advice.minRaces = n;
         saveAdvicePrefs();
-        render();
+        refreshAdviceInPlace();
       }
     } else if (action === "advice-pool") {
       state.advice.poolFilter = button.dataset.pool;
       saveAdvicePrefs();
-      render();
+      refreshAdviceInPlace();
     } else if (action === "advice-view") {
       state.advice.viewMode = button.dataset.view === "table" ? "table" : "grouped";
       saveAdvicePrefs();
-      render();
+      refreshAdviceInPlace();
     } else if (action === "advice-selected-only") {
       state.advice.selectedOnly = !state.advice.selectedOnly;
       saveAdvicePrefs();
-      render();
+      refreshAdviceInPlace();
     } else if (action === "advice-switch-only") {
       state.advice.switchOnly = !state.advice.switchOnly;
       saveAdvicePrefs();
-      render();
+      refreshAdviceInPlace();
     } else if (action === "advice-reset") {
       state.advice.disabledIds = {};
       saveAdvicePrefs();
-      render();
+      refreshAdviceInPlace();
       notify("已重設全部建議勾選");
     } else if (action === 'all-picks' || action === 'clear-picks') {
       updateShareSelection(action === 'all-picks');
@@ -3637,6 +4761,9 @@
     } else if (target.id === "wb-picks-only") {
       state.picksOnly = target.checked;
       render();
+    } else if (target.id === "wb-starred-only") {
+      state.starredOnly = target.checked;
+      render();
     } else if (target.matches?.("[data-wb-compare]")) {
       const no = Number(target.dataset.wbCompare);
       if (target.checked) {
@@ -3652,13 +4779,13 @@
       const val = Math.max(50, Math.min(50000, Math.floor(Number(target.value) || 500)));
       state.advice.budget = val;
       saveAdvicePrefs();
-      render();
+      refreshAdviceInPlace();
     } else if (target.matches?.("[data-wb-advice-toggle]")) {
       const id = target.dataset.wbAdviceToggle;
       if (target.checked) delete state.advice.disabledIds[id];
       else state.advice.disabledIds[id] = true;
       saveAdvicePrefs();
-      render();
+      refreshAdviceInPlace();
     } else if (target.matches?.("[data-wb-advice-race-toggle]")) {
       const rno = Number(target.dataset.wbAdviceRaceToggle);
       const plan = computeBettingAdvice();
@@ -3669,10 +4796,71 @@
           else state.advice.disabledIds[it.id] = true;
         }
         saveAdvicePrefs();
-        render();
+        refreshAdviceInPlace();
       }
     } else if (target.id === "wb-pdf-file" && target.files?.[0]) {
       importPdf(target.files[0]);
+    }
+  }
+
+  let noteSaveTimer = null;
+  function handleInput(event) {
+    const target = event.target;
+    if (!target) return;
+    if (target.id === "wb-search-input") {
+      const results = document.getElementById("wb-search-results");
+      if (results) results.innerHTML = renderSearchResultsHtml(target.value);
+    } else if (target.id === "wb-runner-note") {
+      const rno = Number(target.dataset.race);
+      const hno = Number(target.dataset.no);
+      const status = document.getElementById("wb-runner-note-status");
+      if (status) status.textContent = "儲存中…";
+      clearTimeout(noteSaveTimer);
+      noteSaveTimer = setTimeout(() => {
+        const saved = setRunnerNote(rno, hno, target.value);
+        if (status) status.textContent = saved.trim() ? "已儲存" : "未填寫";
+      }, 220);
+    }
+  }
+
+  function isEditableTarget(el) {
+    if (!el) return false;
+    const tag = String(el.tagName || "").toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+  }
+
+  function handleKeydown(event) {
+    if (!state.meeting) return;
+    if ((event.metaKey || event.ctrlKey) && String(event.key || "").toLowerCase() === "k") {
+      event.preventDefault();
+      openSearchDialog("");
+      return;
+    }
+    if (isEditableTarget(event.target)) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "/") {
+      event.preventDefault();
+      openSearchDialog("");
+    } else if (event.key === "n" || event.key === "N") {
+      if (!runnerDialog?.open && !searchDialog?.open && !personDialog?.open && !importDialog?.open) {
+        event.preventDefault();
+        jumpToNextRace();
+      }
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      const delta = event.key === "ArrowRight" ? 1 : -1;
+      if (runnerDialog?.open) {
+        if (!event.target?.closest?.('[role="tab"]')) {
+          event.preventDefault();
+          stepRunnerInDialog(delta);
+        }
+      } else if (state.view === "race" && !searchDialog?.open && !personDialog?.open && !importDialog?.open) {
+        event.preventDefault();
+        stepRace(delta);
+      }
+    } else if (state.view === "overview" && !runnerDialog?.open && !searchDialog?.open && !personDialog?.open && !importDialog?.open) {
+      if (event.key === "1") switchOverviewTab("races");
+      else if (event.key === "2") switchOverviewTab("advice");
+      else if (event.key === "3") switchOverviewTab("models");
     }
   }
 
@@ -3745,20 +4933,45 @@
     state.manifest = window.MEETINGS_MANIFEST?.meetings || [];
     document.addEventListener("click", handleClick);
     document.addEventListener("change", handleChange);
+    document.addEventListener("input", handleInput);
+    document.addEventListener("keydown", handleKeydown);
     window.addEventListener("popstate", syncRoute);
     window.addEventListener("hashchange", syncRoute);
     window.addEventListener("storage", event => {
-      if (!state.date || event.key !== adviceStorageKey(state.date)) return;
-      state.advice.loadedDate = null;
-      render();
+      if (!state.date) return;
+      if (event.key === adviceStorageKey(state.date)) {
+        state.advice.loadedDate = null;
+        invalidateAdviceCache();
+        refreshAdviceInPlace();
+      } else if (event.key === shortlistStorageKey(state.date)) {
+        state.shortlistLoadedDate = null;
+        ensureShortlistLoaded();
+        render();
+      }
+    });
+    main?.addEventListener?.("beforematch", (event) => {
+      const ovPanel = event.target?.closest?.("[data-wb-overview-panel]");
+      if (ovPanel?.dataset?.wbOverviewPanel && ovPanel.dataset.wbOverviewPanel !== state.overviewTab) {
+        switchOverviewTab(ovPanel.dataset.wbOverviewPanel);
+      }
     });
     attachDialogBackdropFallback(runnerDialog, closeRunner);
     attachDialogBackdropFallback(importDialog, () => importDialog.close());
+    attachDialogBackdropFallback(searchDialog, () => searchDialog.close());
+    attachDialogBackdropFallback(personDialog, () => personDialog.close());
     runnerDialog.addEventListener("close", () => {
       runnerDialog.returnValue = "";
     });
     importDialog.addEventListener("close", () => {
       importDialog.returnValue = "";
+    });
+    searchDialog?.addEventListener?.("close", () => {
+      searchDialog.returnValue = "";
+      lastFocus?.focus?.();
+    });
+    personDialog?.addEventListener?.("close", () => {
+      personDialog.returnValue = "";
+      lastFocus?.focus?.();
     });
     runnerDialog.addEventListener("keydown", (event) => {
       const tab = event.target?.closest?.('[role="tab"]');
@@ -3782,8 +4995,7 @@
     runnerDialog.addEventListener("beforematch", (event) => {
       const panel = event.target?.closest?.("[data-wb-panel]");
       if (panel?.dataset?.wbPanel && panel.dataset.wbPanel !== state.tab) {
-        state.tab = panel.dataset.wbPanel;
-        renderRunnerDialog();
+        switchRunnerDialogTab(panel.dataset.wbPanel);
       }
     });
     const urlDate = new URL(location.href).searchParams.get("meeting");
@@ -3862,6 +5074,16 @@
     saveImported,
     removeImported,
     listImported,
+    invalidateAdviceCache,
+    computeMeetingSchedule,
+    searchMeeting,
+    personMeetingSummary,
+    toggleRunnerStar,
+    setRunnerNote,
+    isRunnerStarred,
+    runnerNoteFor,
+    formatShortlistText,
+    switchOverviewTab,
   });
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
