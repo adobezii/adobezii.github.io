@@ -257,6 +257,8 @@
     return Math.max(minUnit, rounded);
   }
 
+  const MAX_VALID_ODDS = 999;
+
   function extractSnapshotOdds(snap) {
     const candidates = [
       snap?.quote?.value?.value,
@@ -269,6 +271,65 @@
       if (Number.isFinite(n) && n > 1.0) return n;
     }
     return null;
+  }
+
+  /**
+   * 市場去水報價讀取器：
+   * - 排除無效與未開售佔位值（<= 0 或 >= 999）
+   * - 當 allowFloor1x=true（HKJC 合法 PLA 1.0x 最低保底報價，status==="available" 或 floorClamped===true）
+   *   允許回傳 1.0 納入盤口齊價與去水分母，避免小場大熱 1.0x 遭踢除而膨脹其餘馬匹去水機率；
+   *   候選下注層仍嚴格要求 rawOdds > 1.0，絕不產生 1.0x 注項。
+   */
+  function extractMarketOdds(snap, { allowFloor1x = false } = {}) {
+    const candidates = [
+      snap?.quote?.value?.value,
+      snap?.quote?.value,
+      snap?.odds,
+      snap?.value,
+    ];
+    for (const c of candidates) {
+      const n = Number(c);
+      if (!Number.isFinite(n) || n <= 0 || n >= MAX_VALID_ODDS) continue;
+      if (n > 1.0) return n;
+      if (allowFloor1x && n === 1.0 && (snap?.status === "available" || snap?.floorClamped === true)) {
+        return 1.0;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 統一讀取 liveAdjust 單場退出狀態與顯式機率覆蓋：
+   * - 退出馬（scratchedSet）同時相容 `.runners`、`.probabilities` 與 `scratchedHorseNos`
+   * - 機率覆蓋（runnersMap）僅讀顯式 `.runners`，避免舊版歷史 `live-adjust-*.js` 的 `.probabilities`
+   *   把已於 b4c9694 關閉之 noisy intradayBias 偏移重新注入正式建議。
+   */
+  function resolveLiveRaceAdjust(liveAdjust, raceNo) {
+    const raceObj = liveAdjust?.races?.[String(raceNo)] || liveAdjust?.races?.[Number(raceNo)] || null;
+    const runners = raceObj?.runners && typeof raceObj.runners === "object" ? raceObj.runners : {};
+    const probs = raceObj?.probabilities && typeof raceObj.probabilities === "object" ? raceObj.probabilities : null;
+    const scratchedSet = new Set();
+    for (const h of raceObj?.scratchedHorseNos || []) {
+      const n = Number(h);
+      if (Number.isInteger(n) && n > 0) scratchedSet.add(n);
+    }
+    for (const map of [runners, probs]) {
+      if (!map) continue;
+      for (const [k, v] of Object.entries(map)) {
+        const n = Number(k);
+        if (Number.isInteger(n) && n > 0 && isWithdrawal(v)) scratchedSet.add(n);
+      }
+    }
+    return { runnersMap: runners, scratchedSet };
+  }
+
+  function isActiveRaceEntry(entry, liveCtx) {
+    const no = runnerNoOf(entry);
+    if (!Number.isInteger(no) || no <= 0) return false;
+    if (isWithdrawal(entry)) return false;
+    if (liveCtx?.scratchedSet?.has(no)) return false;
+    if (isWithdrawal(liveCtx?.runnersMap?.[String(no)])) return false;
+    return true;
   }
 
   /**
@@ -598,11 +659,11 @@
   function buildV22SnapshotTimeline(input = {}, raceNo, opts = {}) {
     const rno = Number(raceNo);
     const race = (input?.meeting?.races || []).find((r) => Number(r?.no ?? r?.raceNo) === rno);
-    const liveRace = input?.liveAdjust?.races?.[String(rno)]?.runners || {};
+    const liveCtx = resolveLiveRaceAdjust(input?.liveAdjust, rno);
     let activeCount = Number(opts.activeCount);
     if (!Number.isInteger(activeCount) || activeCount < 0) {
       const entries = Array.isArray(race?.entries) ? race.entries : [];
-      activeCount = entries.filter((e) => !liveRace[String(runnerNoOf(e))]?.scratched).length;
+      activeCount = entries.filter((e) => isActiveRaceEntry(e, liveCtx)).length;
     }
     const pairCount = activeCount >= 2 ? (activeCount * (activeCount - 1)) / 2 : 0;
     const expectedCounts = {
@@ -630,8 +691,8 @@
       const ev = adviceInstant(snap.eventAt);
       if (ev !== null && (eventNs === null || ev < eventNs)) eventNs = ev;
       if (!isAvailableSnapshotQuote(snap, { requireStatus: true })) continue;
-      const odds = extractSnapshotOdds(snap);
-      if (!finite(odds) || odds <= 1.0) continue;
+      const odds = extractMarketOdds(snap, { allowFloor1x: snap.pool === "PLA" });
+      if (!finite(odds) || odds < 1.0) continue;
       const sk = normalizeV22SelectionKey(snap.pool, snap.selectionKey);
       if (!sk) continue;
 
@@ -753,15 +814,15 @@
     return index ? (index.byRacePool.get(`${Number(raceNo)}|${pool}`) || []) : snaps;
   }
 
-  function buildPoolMarketMap(context, raceNo, pool, placeSlots = 3, { includeQuoteTime = false } = {}) {
+  function buildPoolMarketMap(context, raceNo, pool, placeSlots = 3, { includeQuoteTime = false, allowFloor1x = pool === "PLA" } = {}) {
     const snaps = context?.snapshots;
     if (!Array.isArray(snaps)) return new Map();
     const quotes = new Map();
     for (const snap of snapshotsForRacePool(snaps, raceNo, pool)) {
       if (Number(snap.raceNo) !== Number(raceNo) || snap.pool !== pool || snap.status !== "available") continue;
       const key = String(snap.selectionKey || "");
-      const odds = extractSnapshotOdds(snap);
-      if (!key.startsWith("horse-") || !Number.isFinite(odds) || odds <= 1.0) continue;
+      const odds = extractMarketOdds(snap, { allowFloor1x });
+      if (!key.startsWith("horse-") || !Number.isFinite(odds) || (allowFloor1x ? odds < 1.0 : odds <= 1.0)) continue;
       const hno = Number(key.slice(6));
       if (!Number.isInteger(hno)) continue;
       const ts = String(snap.capturedAt || snap.asOf || "");
@@ -778,6 +839,7 @@
     for (const [hno, entry] of quotes.entries()) {
       out.set(hno, {
         odds: entry.odds,
+        floorClamped: entry.odds === 1.0,
         implied: sumInv > 0 ? clamp((mass * (1 / entry.odds)) / sumInv, 0.001, 0.999) : null,
         ...(includeQuoteTime && {quoteTime: marketQuoteTime(entry.snap)}),
       });
@@ -1230,7 +1292,7 @@
       else if (cutoff - at > maxAge || cutoff - effective > maxAge) reason = "stale";
       else if (snap.status !== "available" || (snap.quote?.status != null && snap.quote.status !== "available") ||
           (snap.quote?.value?.status != null && !["available", "official"].includes(snap.quote.value.status)) ||
-          extractSnapshotOdds(snap) === null) reason = "unavailable";
+          extractMarketOdds(snap, { allowFloor1x: snap.pool === "PLA" }) === null) reason = "unavailable";
       latest.set(id, { order, snap, reason, oldest: effective < at ? effective : at });
     }
     report.closed = Number(start !== null && cutoff !== null && cutoff >= start);
@@ -1979,7 +2041,8 @@
     for (const race of races) {
       const rno = Number(race.no ?? race.raceNo);
       const entries = Array.isArray(race.entries) ? race.entries : [];
-      const liveRace = liveAdjust?.races?.[String(rno)]?.runners || {};
+      const liveCtx = resolveLiveRaceAdjust(liveAdjust, rno);
+      const liveRace = liveCtx.runnersMap;
       const { context, flowRunners, flowQin, flowQpl, quoteFreshness } = raceMarketAt(input, rno, decision);
       const v9Probs = raceProbMap(v9Reg, rno) || {};
       const v10Probs = raceProbMap(v10Reg, rno) || {};
@@ -1987,10 +2050,10 @@
       const v9Top1 = top1HorseNo(v9Reg, rno);
       const v10Top1 = top1HorseNo(v10Reg, rno);
 
-      const activeEntries = entries.filter((e) => !liveRace[String(runnerNoOf(e))]?.scratched);
+      const activeEntries = entries.filter((e) => isActiveRaceEntry(e, liveCtx));
       const placeSlots = activeEntries.length >= 7 ? 3 : 2;
-      const winMkt = buildPoolMarketMap(context, rno, "WIN", 1);
-      const plaMkt = buildPoolMarketMap(context, rno, "PLA", placeSlots);
+      const winMkt = buildPoolMarketMap(context, rno, "WIN", 1, { allowFloor1x: false });
+      const plaMkt = buildPoolMarketMap(context, rno, "PLA", placeSlots, { allowFloor1x: !isLegacyV2 });
       const entryByNo = new Map(activeEntries.map((e) => [runnerNoOf(e), e]));
       const v22Timeline = isV22
         ? buildV22SnapshotTimeline(input, rno, {
@@ -2136,7 +2199,7 @@
         const mkt = winMkt.get(no);
         if (!mkt || !finite(mkt.odds) || !finite(mkt.implied)) continue;
         const rawOdds = mkt.odds;
-        if (rawOdds > opts.winMaxOdds) continue;
+        if (rawOdds <= 1.0 || rawOdds >= MAX_VALID_ODDS || rawOdds < opts.winMinOdds || rawOdds > opts.winMaxOdds) continue;
 
         let evalP = pCal;
         let evalOdds = rawOdds;
@@ -2155,7 +2218,7 @@
           probCushion = v22.probCushion;
           v22Extra = v22.v22Extra;
         }
-        if (evalOdds < opts.winMinOdds || evalP < opts.winMinProb) continue;
+        if (evalP < opts.winMinProb) continue;
 
         if (ev < opts.winMinEv || devigEdge < opts.winMinDevigEdge) {
           if (!isLegacyV2 && flow?.signal !== "drift" && devigEdge >= opts.fillMinDevigEdge && ev >= opts.fillMinEv) {
@@ -2284,7 +2347,8 @@
         const mkt = plaMkt.get(no);
         if (!mkt || !finite(mkt.odds) || !finite(mkt.implied)) continue;
         const rawOdds = mkt.odds;
-        if (rawOdds > opts.plaMaxOdds) continue;
+        // 合法 1.0x 下限報價已納入上方 plaMkt 去水分母，候選下注層仍嚴格禁止 <=1.0x 與 >=999 出擊
+        if (rawOdds <= 1.0 || rawOdds >= MAX_VALID_ODDS || rawOdds < opts.plaMinOdds || rawOdds > opts.plaMaxOdds) continue;
 
         const pPlaCal = shrinkBinaryProb(pPlaRaw, mkt.implied, opts.plaModelShrinkAlpha);
         if (pPlaCal < opts.plaMinProb) continue;
@@ -2306,7 +2370,7 @@
           probCushion = v22.probCushion;
           v22Extra = v22.v22Extra;
         }
-        if (evalOdds < opts.plaMinOdds || evalP < opts.plaMinProb) continue;
+        if (evalP < opts.plaMinProb) continue;
 
         const flow = flowRunners[String(no)] || null;
         if (ev < opts.plaMinEv || devigEdge < opts.plaMinDevigEdge) {
@@ -2472,7 +2536,7 @@
                 v22Extra = v22.v22Extra;
               }
               const passDevig = !qinEntry.hasFullMarket || devigEdge >= opts.qinMinDevigEdge;
-              if (evalP >= opts.qinMinProb && evalOdds >= (opts.qinMinOdds ?? 1.0) && qinOdds <= opts.qinMaxOdds && ev >= opts.qinMinEvEdge && passDevig) {
+              if (evalP >= opts.qinMinProb && qinOdds > 1.0 && qinOdds < MAX_VALID_ODDS && qinOdds >= (opts.qinMinOdds ?? 1.0) && qinOdds <= opts.qinMaxOdds && ev >= opts.qinMinEvEdge && passDevig) {
                 qinBetCands.push({
                   id: `R${rno}-QIN-${a}-${b}`,
                   raceNo: rno,
@@ -2538,7 +2602,7 @@
                   isWatchlist: true,
                   pendingOddsVerify: false,
                 });
-              } else if (!isLegacyV2 && evalP >= opts.qinMinProb && evalOdds >= (opts.qinMinOdds ?? 2.0) && qinOdds <= opts.qinMaxOdds && ev >= opts.fillMinEv && (!qinEntry.hasFullMarket || devigEdge >= opts.fillMinDevigEdge)) {
+              } else if (!isLegacyV2 && evalP >= opts.qinMinProb && qinOdds > 1.0 && qinOdds < MAX_VALID_ODDS && qinOdds >= (opts.qinMinOdds ?? 2.0) && qinOdds <= opts.qinMaxOdds && ev >= opts.fillMinEv && (!qinEntry.hasFullMarket || devigEdge >= opts.fillMinDevigEdge)) {
                 raceFillCands.push({
                   id: `R${rno}-QIN-${a}-${b}`,
                   raceNo: rno,
@@ -2617,7 +2681,7 @@
                 v22Extra = v22.v22Extra;
               }
               const passDevig = !qplEntry.hasFullMarket || devigEdge >= opts.qplMinDevigEdge;
-              if (evalP >= opts.qplMinProb && evalOdds >= (opts.qplMinOdds ?? 1.0) && qplOdds <= opts.qplMaxOdds && ev >= opts.qplMinEvEdge && passDevig) {
+              if (evalP >= opts.qplMinProb && qplOdds > 1.0 && qplOdds < MAX_VALID_ODDS && qplOdds >= (opts.qplMinOdds ?? 1.0) && qplOdds <= opts.qplMaxOdds && ev >= opts.qplMinEvEdge && passDevig) {
                 qplBetCands.push({
                   id: `R${rno}-QPL-${a}-${b}`,
                   raceNo: rno,
@@ -2646,7 +2710,7 @@
                   isWatchlist: false,
                   pendingOddsVerify: false,
                 });
-              } else if (!isLegacyV2 && evalP >= opts.qplMinProb && evalOdds >= (opts.qplMinOdds ?? 2.0) && qplOdds <= opts.qplMaxOdds && ev >= opts.fillMinEv && (!qplEntry.hasFullMarket || devigEdge >= opts.fillMinDevigEdge)) {
+              } else if (!isLegacyV2 && evalP >= opts.qplMinProb && qplOdds > 1.0 && qplOdds < MAX_VALID_ODDS && qplOdds >= (opts.qplMinOdds ?? 2.0) && qplOdds <= opts.qplMaxOdds && ev >= opts.fillMinEv && (!qplEntry.hasFullMarket || devigEdge >= opts.fillMinDevigEdge)) {
                 raceFillCands.push({
                   id: `R${rno}-QPL-${a}-${b}`,
                   raceNo: rno,
@@ -3443,8 +3507,8 @@
     return meeting.races.some(race => {
       const rno = race.no;
       if (covered.has(rno)) return false;
-      const live = liveAdjust?.races?.[rno]?.runners;
-      const active = new Set(race.entries.map(runnerNoOf).filter(no => !live?.[no]?.scratched));
+      const liveCtx = resolveLiveRaceAdjust(liveAdjust, rno);
+      const active = new Set(race.entries.filter(e => isActiveRaceEntry(e, liveCtx)).map(runnerNoOf));
       const book = adviceMarketForRace(input, rno).context;
       return hasActiveQuotes(active, buildPoolMarketMap(book, rno, "WIN"), buildPoolMarketMap(book, rno, "PLA"),
         buildPairMarketMap(book, rno, "QIN"), buildPairMarketMap(book, rno, "QPL"));
@@ -3536,11 +3600,12 @@
     const race = (input.meeting?.races || []).find((r) => Number(r.no ?? r.raceNo) === rno);
     if (!race) return [];
     const entries = Array.isArray(race.entries) ? race.entries : [];
-    const liveRace = input.liveAdjust?.races?.[String(rno)]?.runners || {};
+    const liveCtx = resolveLiveRaceAdjust(input.liveAdjust, rno);
+    const liveRace = liveCtx.runnersMap;
     const v9Probs = raceProbMap(input.v9, rno) || {};
     const v10Probs = raceProbMap(input.v10Shadow, rno) || {};
     const hasV10 = Object.keys(v10Probs).length > 0;
-    const activeEntries = entries.filter((e) => !liveRace[String(runnerNoOf(e))]?.scratched);
+    const activeEntries = entries.filter((e) => isActiveRaceEntry(e, liveCtx));
     const book = adviceMarketForRace(input, rno, advicePlan);
     const flowRunners = book.flowRunners;
     const winMkt = buildPoolMarketMap(book.context, rno, 'WIN', 1, {includeQuoteTime: opts.includeQuoteTime});
